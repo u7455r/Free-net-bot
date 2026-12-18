@@ -8,10 +8,11 @@ import telebot
 from telebot import types
 
 # ================= CONFIGURATION =================
-BOT_TOKEN = os.environ.get("BOT_TOKEN", "8554794071:AAGolxqNKcXR_AinyGW1b5h5lsaIwn2deBM")
+BOT_TOKEN = os.environ.get("BOT_TOKEN", "8554794071:AAE6iSN-j-TFfSrvTqoZel0g0xx-edufXlY")
 SUPER_ADMIN_ID = 8298133943
 SECOND_ADMIN_ID = 8129066193
-DB_FILE = "freenet_bot_db.json"
+NAGAD_NUMBER = "01726836941"
+DB_FILE = "freenet_store_db.json"
 
 bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML")
 app = Flask(__name__)
@@ -21,6 +22,7 @@ DEFAULT_BRONZE_FOLDERS = [
     "🇧🇩Http injector Apk Freenet File📁",
     "🇧🇩Suraya Tunnel Freenet File📁",
     "🌐Robi Airtel BYPASS📁",
+    "🌐Grameenphone (GP) Free Net📁",
     "🌐Banglink RYZE BYPASS📁",
     "🇧🇩SSH Custom Freenet File📁",
     "🇧🇩 Http custom Freenet File Only Old apk📁",
@@ -32,6 +34,7 @@ DEFAULT_SILVER_FOLDERS = [
     "🇸🇬Http Injector VIP Freenet File📁",
     "🇸🇬Surya Tunnel VIP Freenet File📁",
     "🌐Robi Airtel BYPASS VIP File📁",
+    "🌐Grameenphone (GP) VIP Free Net📁",
     "🌐Banglink RYZE BYPASS VIP📁",
     "📁 Netmod VIP Freenet File📁",
     "🇸🇬SSH Custom VIP Freenet File📁",
@@ -43,7 +46,14 @@ def load_db():
     if os.path.exists(DB_FILE):
         try:
             with open(DB_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+                data.setdefault("store_categories", {"Netflix": [], "VPN": []})
+                data.setdefault("free_store", [])
+                data.setdefault("ideas", [])
+                data.setdefault("pending_deposits", {})
+                data.setdefault("settings", {}).setdefault("nagad_number", NAGAD_NUMBER)
+                data.setdefault("settings", {}).setdefault("maintenance", False)
+                return data
         except Exception:
             pass
     return {
@@ -57,16 +67,22 @@ def load_db():
             "ref_bonus_first5": 10,
             "ref_bonus_after5": 11,
             "support_user": "@rafimhossen",
-            "deposit_info": "Payment method এখনো Admin সেট করেননি।",
+            "nagad_number": NAGAD_NUMBER,
+            "deposit_note": "উপরের নগদ (Nagad) পার্সোনাল নাম্বারে Send Money করে নিচের বাটনে চাপ দিয়ে টাকার পরিমাণ ও TrxID পাঠান।",
             "tutorial_video_id": None,
             "tutorial_caption": "🎬 How to Use — Video Tutorial",
-            "force_channels": []  # [{"id": "@channel", "link": "https://t.me/channel", "name": "Channel"}]
+            "force_channels": [],
+            "maintenance": False
         },
         "bronze_files": {folder: [] for folder in DEFAULT_BRONZE_FOLDERS},
         "silver_files": {folder: [] for folder in DEFAULT_SILVER_FOLDERS},
-        "premium_packages": [],  # [{"id": 1, "name": "...", "price": 200, "file_id": "...", "sold": False}]
-        "redeem_codes": {},      # {"CODE123": {"amount": 20, "uses": 1, "used_by": []}}
-        "earn_tasks": []         # [{"title": "...", "link": "...", "reward": 5}]
+        "premium_packages": [],
+        "store_categories": {"Netflix": [], "VPN": []},
+        "free_store": [],
+        "ideas": [],
+        "pending_deposits": {},  # {"DEP123": {"user_id": 123, "name": "...", "amount": 100, "trx": "...", "status": "pending"}}
+        "redeem_codes": {},
+        "earn_tasks": []
     }
 
 db_lock = threading.Lock()
@@ -86,6 +102,17 @@ def has_full_access(user_id):
         return True
     adm = db["admins"].get(str(user_id))
     return bool(adm and adm.get("full_access", False))
+
+def is_maintenance(user_id):
+    if is_admin(user_id):
+        return False
+    return bool(db["settings"].get("maintenance", False))
+
+def send_maintenance_msg(chat_id):
+    bot.send_message(
+        chat_id,
+        "🚧 <b>বটটি বর্তমানে মেইনটেন্যান্সে (আপডেটের কাজে) আছে!</b>\n\nনতুন ফাইল ও ফিচার অ্যাড করার কাজ চলছে। কিছুক্ষণ পর আবার চেষ্টা করুন। ধন্যবাদ! 🙏"
+    )
 
 def get_user(user_id, name="User", username=""):
     uid = str(user_id)
@@ -132,8 +159,23 @@ def send_force_join_msg(chat_id, missing):
         reply_markup=markup
     )
 
+def notify_all_users(text, btn_text=None, callback_data=None):
+    def _send():
+        markup = None
+        if btn_text and callback_data:
+            markup = types.InlineKeyboardMarkup()
+            markup.add(types.InlineKeyboardButton(btn_text, callback_data=callback_data))
+        for uid in list(db["users"].keys()):
+            try:
+                bot.send_message(int(uid), text, reply_markup=markup)
+                time.sleep(0.05)
+            except Exception:
+                pass
+    threading.Thread(target=_send, daemon=True).start()
+
 def main_menu_keyboard(user_id):
     markup = types.ReplyKeyboardMarkup(resize_keyboard=True)
+    markup.row("🛒 Store", "🎁 Free Store")
     markup.row("💠 Bronze Free Net", "🆘 Silver Free Net")
     markup.row("💠 Premium Packages")
     markup.row("📁 My Files", "💵 Deposit")
@@ -141,39 +183,43 @@ def main_menu_keyboard(user_id):
     markup.row("🔑 Redeem Code", "📌 Earn Bot Money")
     markup.row("💠 Leaderboard", "▶️ How to Use")
     if is_admin(user_id):
-        markup.row("🙋‍♂️ Support", "👑 Admin Panel")
+        markup.row("💡 Idea / Feedback", "🙋‍♂️ Support")
+        markup.row("👑 Admin Panel")
     else:
-        markup.row("🙋‍♂️ Support")
+        markup.row("💡 Idea / Feedback", "🙋‍♂️ Support")
     return markup
 
 def get_all_available_files_summary():
     lines = []
-    # Bronze files
+    for cat, items in db["store_categories"].items():
+        avail = sum(1 for x in items if not x.get("sold"))
+        if avail > 0:
+            lines.append(f"• [Store] {cat} ({avail} stock)")
     for folder, files in db["bronze_files"].items():
         for f in files:
             lines.append(f"• [Bronze] {f['name']}")
-    # Silver files
     for folder, files in db["silver_files"].items():
         for f in files:
             lines.append(f"• [Silver VIP] {f['name']}")
-    # Premium files
     for pkg in db["premium_packages"]:
         status = "SOLD" if pkg.get("sold") else f"৳{pkg['price']}"
         lines.append(f"• [Premium] {pkg['name']} ({status})")
     if not lines:
-        return "বর্তমানে কোনো ফাইল আপলোড করা নেই।"
-    return "\n".join(lines[:20])  # Show up to 20 latest file names
+        return "বর্তমানে কোনো ফাইল বা প্রোডাক্ট আপলোড করা নেই।"
+    return "\n".join(lines[:20])
 
 # ================= START & REFERRAL =================
 @bot.message_handler(commands=["start"])
 def cmd_start(message):
     user_id = message.from_user.id
+    if is_maintenance(user_id):
+        return send_maintenance_msg(message.chat.id)
+
     name = message.from_user.first_name or "User"
     username = message.from_user.username or ""
     is_new = str(user_id) not in db["users"]
     user = get_user(user_id, name, username)
 
-    # Handle Referral
     args = message.text.split()
     if is_new and len(args) > 1 and args[1].isdigit():
         ref_id = args[1]
@@ -199,22 +245,21 @@ def cmd_start(message):
 
     joined, missing = check_force_join(user_id)
     if not joined:
-        send_force_join_msg(message.chat.id, missing)
-        return
+        return send_force_join_msg(message.chat.id, missing)
 
     ref_req = db["settings"]["silver_ref_req"]
     available_files = get_all_available_files_summary()
 
     welcome_text = (
-        f"👑 <b>Internet Service Bot</b> 🌠\n"
+        f"👑 <b>Internet Service & Digital Store Bot</b> 🌠\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"👥 স্বাগতম! আপনার প্রয়োজনীয় সার্ভিসটি নিচের মেনু থেকে নির্বাচন করুন।\n"
-        f"ফ্রি ইন্টারনেট রবি এয়ারটেল আনলিমিটেড ব্যবহার করুন। এখানে\n\n"
-        f"1. 🖤 <b>Bronze</b> তুলনামূলক কম speed ফাইল দেওয়া হবে এবং সবসময় ফাইল নাও পাওয়া যেতে পারে কিন্তু সবাই ব্যবহার করতে পারবে 😁।\n\n"
-        f"2. 💟 <b>Silver Freenet</b> ভালো ফাইল দেওয়া হবে বেশি speed কিন্তু public ইউজার যার কারনে ২-৭ দিন পর পর ফাইল change করা লাগবে। <b>{ref_req} রেফার</b> লাইফটাইম ব্যবহার করতে পারবেন 🥰\n\n"
-        f"3. 🔥 <b>Premium Freenet</b> আপনাকে বট টাকা দিয়ে কিনতে হবে অথবা task completed অথবা রেফার করে। এইটা জিবি লিমিট থাকবে personal ফাইল নষ্ট হবেনা 😘\n"
-        f"🆙 <i>Fast • Secure • Reliable</i>\n\n"
-        f"📂 <b>বর্তমানে উপলব্ধ ফাইলসমূহ:</b>\n{available_files}"
+        f"👥 স্বাগতম! আপনার প্রয়োজনীয় সার্ভিসটি নিচের মেনু থেকে নির্বাচন করুন।\n\n"
+        f"🛒 <b>Store:</b> নেটফ্লিক্স, ভিপিএন, কুকি ও প্রিমিয়াম একাউন্ট কিনুন।\n"
+        f"🎁 <b>Free Store:</b> রেফার করে ফ্রিতে প্রোডাক্ট/কুকি নিন।\n"
+        f"1. 🖤 <b>Bronze</b> — রবি/এয়ারটেল/গ্রামীণফোন ফ্রি নেট (সবার জন্য)।\n"
+        f"2. 💟 <b>Silver VIP</b> — হাই-স্পিড ফাইল (<b>{ref_req} রেফার</b> করলে আনলক)।\n"
+        f"3. 🔥 <b>Premium Packages</b> — পার্সোনাল ও প্রাইভেট ফাইল।\n\n"
+        f"📂 <b>বর্তমানে উপলব্ধ স্টক:</b>\n{available_files}"
     )
     bot.send_message(message.chat.id, welcome_text, reply_markup=main_menu_keyboard(user_id))
 
@@ -231,436 +276,500 @@ def cb_verify_join(call):
     else:
         bot.answer_callback_query(call.id, "❌ আপনি এখনো সব চ্যানেলে জয়েন করেননি!", show_alert=True)
 
-# ================= MAIN MENU HANDLERS =================
-@bot.message_handler(func=lambda m: m.text == "💠 Bronze Free Net")
-def menu_bronze(message):
-    joined, missing = check_force_join(message.from_user.id)
-    if not joined:
-        return send_force_join_msg(message.chat.id, missing)
-
-    folders = list(db["bronze_files"].keys())
-    markup = types.InlineKeyboardMarkup(row_width=1)
-    for idx, folder in enumerate(folders):
-        count = len(db["bronze_files"][folder])
-        markup.add(types.InlineKeyboardButton(f"{folder} ({count})", callback_data=f"bfolder_{idx}"))
-
+# ================= MANUAL DEPOSIT (ADMIN APPROVE / REJECT) =================
+@bot.message_handler(func=lambda m: m.text == "💵 Deposit")
+def menu_deposit(message):
+    if is_maintenance(message.from_user.id):
+        return send_maintenance_msg(message.chat.id)
+    nagad = db["settings"].get("nagad_number", NAGAD_NUMBER)
+    note = db["settings"].get("deposit_note", "")
+    markup = types.InlineKeyboardMarkup()
+    markup.add(types.InlineKeyboardButton("📤 Submit Deposit Request", callback_data="submit_dep_req"))
     text = (
-        f"🥉 <b>Bronze Free Net</b>\n"
+        f"💵 <b>Deposit (Nagad Only)</b>\n"
         f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"Free configuration files\n\n"
-        f"📁 Folders: {len(folders)} | Page 1/1\n"
-        f"কোনো ফোল্ডারে চাপ দিয়ে ভিতরের ফাইল দেখুন।"
+        f"🟠 <b>Nagad Personal:</b> <code>{nagad}</code>\n\n"
+        f"📌 {note}\n"
+        f"রিকোয়েস্ট পাঠানোর পর এডমিন চেক করে আপনার ব্যালেন্সে টাকা অ্যাড করে দেবেন।"
     )
     bot.send_message(message.chat.id, text, reply_markup=markup)
 
-@bot.callback_query_handler(func=lambda c: c.data.startswith("bfolder_"))
-def cb_bronze_folder(call):
-    idx = int(call.data.split("_")[1])
-    folders = list(db["bronze_files"].keys())
-    if idx >= len(folders):
-        return
-    folder_name = folders[idx]
-    files = db["bronze_files"][folder_name]
-    if not files:
-        bot.answer_callback_query(call.id, "⚠️ এই ফোল্ডারে বর্তমানে কোনো ফাইল নেই!", show_alert=True)
-        return
-
-    markup = types.InlineKeyboardMarkup(row_width=1)
-    for f_idx, f in enumerate(files):
-        markup.add(types.InlineKeyboardButton(f"📄 {f['name']}", callback_data=f"getb_{idx}_{f_idx}"))
-    markup.add(types.InlineKeyboardButton("🔙 Back", callback_data="back_bronze"))
-    bot.edit_message_text(
-        f"📂 <b>{folder_name}</b>\n\nনিচের ফাইলে ক্লিক করে ডাউনলোড করুন:",
+@bot.callback_query_handler(func=lambda c: c.data == "submit_dep_req")
+def cb_submit_dep(call):
+    msg = bot.send_message(
         call.message.chat.id,
-        call.message.message_id,
-        reply_markup=markup
+        "💰 আপনি কত টাকা পাঠিয়েছেন? (শুধু সংখ্যা লিখুন, যেমন: <code>100</code>)\nবাতিল করতে /cancel লিখুন।"
     )
+    bot.register_next_step_handler(msg, dep_step_amount)
 
-@bot.callback_query_handler(func=lambda c: c.data == "back_bronze")
-def cb_back_bronze(call):
-    folders = list(db["bronze_files"].keys())
-    markup = types.InlineKeyboardMarkup(row_width=1)
-    for idx, folder in enumerate(folders):
-        count = len(db["bronze_files"][folder])
-        markup.add(types.InlineKeyboardButton(f"{folder} ({count})", callback_data=f"bfolder_{idx}"))
-    text = (
-        f"🥉 <b>Bronze Free Net</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"Free configuration files\n\n"
-        f"📁 Folders: {len(folders)} | Page 1/1\n"
-        f"কোনো ফোল্ডারে চাপ দিয়ে ভিতরের ফাইল দেখুন।"
+def dep_step_amount(message):
+    if message.text == "/cancel":
+        return bot.send_message(message.chat.id, "❌ বাতিল করা হয়েছে।")
+    if not message.text.isdigit():
+        return bot.send_message(message.chat.id, "❌ ভুল! শুধু ইংরেজি সংখ্যা লিখুন (যেমন: 100)।")
+    amount = int(message.text)
+    msg = bot.send_message(
+        message.chat.id,
+        "🔢 এখন আপনার Nagad <b>TrxID</b> অথবা যে নাম্বার থেকে টাকা পাঠিয়েছেন তা লিখুন:"
     )
-    bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=markup)
+    bot.register_next_step_handler(msg, dep_step_trx, amount)
 
-@bot.callback_query_handler(func=lambda c: c.data.startswith("getb_"))
-def cb_get_bronze_file(call):
-    _, idx, f_idx = call.data.split("_")
-    idx, f_idx = int(idx), int(f_idx)
-    folders = list(db["bronze_files"].keys())
-    folder_name = folders[idx]
-    file_obj = db["bronze_files"][folder_name][f_idx]
-
-    user = get_user(call.from_user.id, call.from_user.first_name, call.from_user.username)
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    user["downloads"].insert(0, {"name": file_obj["name"], "time": now_str})
-    save_db()
-
-    bot.answer_callback_query(call.id, "✅ ফাইল পাঠানো হচ্ছে...")
-    bot.send_document(
-        call.message.chat.id,
-        file_obj["file_id"],
-        caption=f"✅ <b>{file_obj['name']}</b>\n📂 Category: Bronze Free Net"
-    )
-
-# --- SILVER FREE NET ---
-@bot.message_handler(func=lambda m: m.text == "🆘 Silver Free Net")
-def menu_silver(message):
+def dep_step_trx(message, amount):
+    if message.text == "/cancel":
+        return bot.send_message(message.chat.id, "❌ বাতিল করা হয়েছে।")
+    trx_info = message.text.strip()
     user_id = message.from_user.id
-    joined, missing = check_force_join(user_id)
-    if not joined:
-        return send_force_join_msg(message.chat.id, missing)
+    user_name = message.from_user.first_name or "User"
+    dep_id = f"DEP{int(time.time())}"
 
-    user = get_user(user_id, message.from_user.first_name, message.from_user.username)
-    req_refs = db["settings"]["silver_ref_req"]
-
-    if not is_admin(user_id) and user["referrals"] < req_refs:
-        bot_username = bot.get_me().username
-        ref_link = f"https://t.me/{bot_username}?start={user_id}"
-        bot.send_message(
-            message.chat.id,
-            f"🔒 <b>Silver Free Net লক করা আছে!</b>\n"
-            f"━━━━━━━━━━━━━━━━━━━━\n"
-            f"Silver VIP ফাইল নিতে হলে আপনাকে কমপক্ষে <b>{req_refs}টি রেফার</b> করতে হবে।\n\n"
-            f"👥 আপনার বর্তমান রেফার: <b>{user['referrals']} / {req_refs}</b>\n"
-            f"🔗 আপনার রেফার লিংক:\n<code>{ref_link}</code>"
-        )
-        return
-
-    folders = list(db["silver_files"].keys())
-    markup = types.InlineKeyboardMarkup(row_width=1)
-    for idx, folder in enumerate(folders):
-        count = len(db["silver_files"][folder])
-        markup.add(types.InlineKeyboardButton(f"{folder} ({count})", callback_data=f"sfolder_{idx}"))
-
-    text = (
-        f"🥈 <b>Silver Free Net</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"Silver configuration files\n\n"
-        f"📁 Folders: {len(folders)} | Page 1/1\n"
-        f"কোনো ফোল্ডারে চাপ দিয়ে ভিতরের ফাইল দেখুন।"
-    )
-    bot.send_message(message.chat.id, text, reply_markup=markup)
-
-@bot.callback_query_handler(func=lambda c: c.data.startswith("sfolder_"))
-def cb_silver_folder(call):
-    idx = int(call.data.split("_")[1])
-    folders = list(db["silver_files"].keys())
-    if idx >= len(folders):
-        return
-    folder_name = folders[idx]
-    files = db["silver_files"][folder_name]
-    if not files:
-        bot.answer_callback_query(call.id, "⚠️ এই ফোল্ডারে বর্তমানে কোনো VIP ফাইল নেই!", show_alert=True)
-        return
-
-    markup = types.InlineKeyboardMarkup(row_width=1)
-    for f_idx, f in enumerate(files):
-        markup.add(types.InlineKeyboardButton(f"🔥 {f['name']}", callback_data=f"gets_{idx}_{f_idx}"))
-    markup.add(types.InlineKeyboardButton("🔙 Back", callback_data="back_silver"))
-    bot.edit_message_text(
-        f"📂 <b>{folder_name}</b>\n\nনিচের VIP ফাইলে ক্লিক করে ডাউনলোড করুন:",
-        call.message.chat.id,
-        call.message.message_id,
-        reply_markup=markup
-    )
-
-@bot.callback_query_handler(func=lambda c: c.data == "back_silver")
-def cb_back_silver(call):
-    folders = list(db["silver_files"].keys())
-    markup = types.InlineKeyboardMarkup(row_width=1)
-    for idx, folder in enumerate(folders):
-        count = len(db["silver_files"][folder])
-        markup.add(types.InlineKeyboardButton(f"{folder} ({count})", callback_data=f"sfolder_{idx}"))
-    text = (
-        f"🥈 <b>Silver Free Net</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"Silver configuration files\n\n"
-        f"📁 Folders: {len(folders)} | Page 1/1\n"
-        f"কোনো ফোল্ডারে চাপ দিয়ে ভিতরের ফাইল দেখুন।"
-    )
-    bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=markup)
-
-@bot.callback_query_handler(func=lambda c: c.data.startswith("gets_"))
-def cb_get_silver_file(call):
-    _, idx, f_idx = call.data.split("_")
-    idx, f_idx = int(idx), int(f_idx)
-    folders = list(db["silver_files"].keys())
-    folder_name = folders[idx]
-    file_obj = db["silver_files"][folder_name][f_idx]
-
-    user = get_user(call.from_user.id, call.from_user.first_name, call.from_user.username)
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    user["downloads"].insert(0, {"name": file_obj["name"], "time": now_str})
+    db["pending_deposits"][dep_id] = {
+        "user_id": user_id,
+        "name": user_name,
+        "amount": amount,
+        "trx": trx_info,
+        "status": "pending",
+        "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    }
     save_db()
 
-    bot.answer_callback_query(call.id, "✅ VIP ফাইল পাঠানো হচ্ছে...")
-    bot.send_document(
-        call.message.chat.id,
-        file_obj["file_id"],
-        caption=f"🔥 <b>{file_obj['name']}</b>\n📂 Category: Silver VIP Free Net"
+    bot.send_message(
+        message.chat.id,
+        f"✅ <b>আপনার ডিপোজিট রিকোয়েস্ট জমা হয়েছে!</b>\n"
+        f"🆔 Request ID: <code>{dep_id}</code>\n"
+        f"💰 পরিমাণ: <b>৳{amount}</b>\n"
+        f"💳 TrxID/Number: <code>{trx_info}</code>\n\n"
+        f"⏳ এডমিন চেক করে দ্রুত Approve করে দেবেন।"
     )
 
-# --- PREMIUM PACKAGES ---
-@bot.message_handler(func=lambda m: m.text == "💠 Premium Packages")
-def menu_premium(message):
+    # Notify Admins with Approve / Reject buttons
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    markup.add(
+        types.InlineKeyboardButton("✅ Approve", callback_data=f"depapp_{dep_id}"),
+        types.InlineKeyboardButton("❌ Reject", callback_data=f"deprej_{dep_id}")
+    )
+    admin_msg = (
+        f"🔔 <b>নতুন Deposit Request!</b>\n"
+        f"━━━━━━━━━━━━━━━━━━━━\n"
+        f"🆔 ID: <code>{dep_id}</code>\n"
+        f"👤 User: {user_name} (<code>{user_id}</code>)\n"
+        f"💰 Amount: <b>৳{amount}</b>\n"
+        f"💳 TrxID/Info: <code>{trx_info}</code>"
+    )
+    for aid_str in list(db["admins"].keys()):
+        if has_full_access(int(aid_str)):
+            try:
+                bot.send_message(int(aid_str), admin_msg, reply_markup=markup)
+            except Exception:
+                pass
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith(("depapp_", "deprej_")))
+def cb_admin_dep_action(call):
+    if not has_full_access(call.from_user.id):
+        return bot.answer_callback_query(call.id, "❌ আপনার পারমিশন নেই!", show_alert=True)
+    action, dep_id = call.data.split("_", 1)
+    dep = db["pending_deposits"].get(dep_id)
+    if not dep:
+        return bot.answer_callback_query(call.id, "⚠️ রিকোয়েস্ট পাওয়া যায়নি!", show_alert=True)
+    if dep["status"] != "pending":
+        return bot.answer_callback_query(call.id, f"⚠️ এটি ইতিমধ্যে {dep['status']} হয়ে গেছে!", show_alert=True)
+
+    target_uid = dep["user_id"]
+    amount = dep["amount"]
+
+    if action == "depapp":
+        dep["status"] = "approved"
+        user = get_user(target_uid, dep["name"])
+        user["bot_balance"] += amount
+        user["total_credited"] += amount
+        save_db()
+        bot.edit_message_text(
+            f"✅ <b>APPROVED</b> | {dep_id}\n👤 {dep['name']} (<code>{target_uid}</code>)\n💰 ৳{amount} ব্যালেন্সে যোগ করা হয়েছে।",
+            call.message.chat.id, call.message.message_id
+        )
+        try:
+            bot.send_message(
+                target_uid,
+                f"🎉 <b>আপনার Deposit Approved হয়েছে!</b>\n🆔 ID: <code>{dep_id}</code>\n💰 যুক্ত হয়েছে: <b>৳{amount}</b>\n💳 বর্তমান Bot Balance: <b>৳{user['bot_balance']}</b>"
+            )
+        except Exception:
+            pass
+    else:
+        dep["status"] = "rejected"
+        save_db()
+        bot.edit_message_text(
+            f"❌ <b>REJECTED</b> | {dep_id}\n👤 {dep['name']} (<code>{target_uid}</code>)\n💰 ৳{amount} বাতিল করা হয়েছে।",
+            call.message.chat.id, call.message.message_id
+        )
+        try:
+            bot.send_message(
+                target_uid,
+                f"❌ <b>আপনার Deposit Request টি Reject করা হয়েছে।</b>\n🆔 ID: <code>{dep_id}</code>\n💰 পরিমাণ: ৳{amount}\n\nসঠিক তথ্য দিয়ে আবার চেষ্টা করুন অথবা সাপোর্টে যোগাযোগ করুন: {db['settings']['support_user']}"
+            )
+        except Exception:
+            pass
+
+# ================= STORE SYSTEM =================
+@bot.message_handler(func=lambda m: m.text == "🛒 Store")
+def menu_store(message):
+    if is_maintenance(message.from_user.id):
+        return send_maintenance_msg(message.chat.id)
     joined, missing = check_force_join(message.from_user.id)
     if not joined:
         return send_force_join_msg(message.chat.id, missing)
+    show_store_categories(message.chat.id)
 
-    pkgs = db["premium_packages"]
+def show_store_categories(chat_id, msg_id=None):
+    cats = list(db["store_categories"].keys())
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    for c in cats:
+        avail = sum(1 for x in db["store_categories"][c] if not x.get("sold"))
+        markup.add(types.InlineKeyboardButton(f"🛍 {c} ({avail})", callback_data=f"stcat_{c}"))
+    text = "🛒 <b>Digital Store</b>\n━━━━━━━━━━━━━━━━━━━━\nনেটফ্লিক্স, ভিপিএন, কুকি ও প্রিমিয়াম অ্যাকাউন্ট কিনতে ক্যাটাগরি সিলেক্ট করুন:"
+    if msg_id:
+        bot.edit_message_text(text, chat_id, msg_id, reply_markup=markup)
+    else:
+        bot.send_message(chat_id, text, reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda c: c.data == "open_store_cb")
+def cb_open_store_cb(call):
+    if is_maintenance(call.from_user.id):
+        return bot.answer_callback_query(call.id, "🚧 বট মেইনটেন্যান্সে আছে!", show_alert=True)
+    show_store_categories(call.message.chat.id, call.message.message_id)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("stcat_"))
+def cb_store_category(call):
+    cat = call.data.replace("stcat_", "", 1)
+    items = db["store_categories"].get(cat, [])
+    if not items:
+        return bot.answer_callback_query(call.id, "⚠️ এই ক্যাটাগরিতে বর্তমানে কোনো প্রোডাক্ট নেই!", show_alert=True)
     markup = types.InlineKeyboardMarkup(row_width=1)
-    for idx, p in enumerate(pkgs):
-        if p.get("sold"):
-            btn_text = f"🧾 {p['name']} — ৳{p['price']} • SOLD"
-        else:
-            btn_text = f"🧾 {p['name']} — ৳{p['price']} • BUY"
-        markup.add(types.InlineKeyboardButton(btn_text, callback_data=f"buypkg_{idx}"))
+    for idx, item in enumerate(items):
+        status = "SOLD" if item.get("sold") else f"৳{item['price']} • BUY"
+        markup.add(types.InlineKeyboardButton(f"📦 {item['name']} — {status}", callback_data=f"stbuy_{cat}_{idx}"))
+    markup.add(types.InlineKeyboardButton("🔙 Back to Store", callback_data="open_store_cb"))
+    bot.edit_message_text(f"🛍 <b>Category: {cat}</b>\n\nনিচের প্রোডাক্ট সিলেক্ট করে কিনুন:", call.message.chat.id, call.message.message_id, reply_markup=markup)
 
-    text = (
-        f"💠 <b>Premium Packages</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"প্রতিটি Package-এ সীমিত সংখ্যক unique file থাকে। একটি Purchase-এ আপনি একটি file পাবেন; একই file আর কারো কাছে যাবে না।\n"
-        f"পেমেন্ট: Bot Balance অথবা Referral Balance।"
-    )
-    if not pkgs:
-        text += "\n\n⚠️ বর্তমানে কোনো Premium Package স্টকে নেই।"
-    bot.send_message(message.chat.id, text, reply_markup=markup)
-
-@bot.callback_query_handler(func=lambda c: c.data.startswith("buypkg_"))
-def cb_buy_pkg(call):
-    idx = int(call.data.split("_")[1])
-    if idx >= len(db["premium_packages"]):
-        return
-    pkg = db["premium_packages"][idx]
-    if pkg.get("sold"):
-        bot.answer_callback_query(call.id, "❌ এই ফাইলটি ইতিমধ্যে বিক্রি (SOLD) হয়ে গেছে!", show_alert=True)
-        return
-
+@bot.callback_query_handler(func=lambda c: c.data.startswith("stbuy_"))
+def cb_store_buy(call):
+    parts = call.data.split("_", 2)
+    cat, idx = parts[1], int(parts[2])
+    item = db["store_categories"].get(cat, [])[idx]
+    if item.get("sold"):
+        return bot.answer_callback_query(call.id, "❌ ইতিমধ্যে বিক্রি (SOLD) হয়ে গেছে!", show_alert=True)
     user = get_user(call.from_user.id, call.from_user.first_name, call.from_user.username)
-    price = pkg["price"]
+    price = item["price"]
     total_bal = user["bot_balance"] + user["ref_balance"]
-
     if total_bal < price:
-        bot.answer_callback_query(
-            call.id,
-            f"❌ পর্যাপ্ত ব্যালেন্স নেই! প্রয়োজন ৳{price}, আপনার আছে ৳{total_bal}।",
-            show_alert=True
-        )
-        return
-
-    # Deduct balance
+        return bot.answer_callback_query(call.id, f"❌ পর্যাপ্ত ব্যালেন্স নেই! প্রয়োজন ৳{price}, আছে ৳{total_bal}।", show_alert=True)
     if user["bot_balance"] >= price:
         user["bot_balance"] -= price
     else:
         rem = price - user["bot_balance"]
         user["bot_balance"] = 0
         user["ref_balance"] -= rem
-
-    pkg["sold"] = True
-    now_str = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    user["downloads"].insert(0, {"name": f"[VIP] {pkg['name']}", "time": now_str})
+    item["sold"] = True
+    user["downloads"].insert(0, {"name": f"[Store] {item['name']}", "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
     save_db()
-
     bot.answer_callback_query(call.id, "🎉 Purchase সফল হয়েছে!")
-    bot.send_document(
-        call.message.chat.id,
-        pkg["file_id"],
-        caption=f"💎 <b>Premium File Purchased!</b>\n📦 Package: {pkg['name']}\n💰 Paid: ৳{price}\n✅ এটি শুধুমাত্র আপনার পার্সোনাল ফাইল।"
-    )
+    if item["type"] == "file":
+        bot.send_document(call.message.chat.id, item["content"], caption=f"🎉 <b>Order Delivered!</b>\n🛍 {cat} | {item['name']}\n💰 Paid: ৳{price}")
+    else:
+        bot.send_message(call.message.chat.id, f"🎉 <b>Order Delivered!</b>\n🛍 {cat} | {item['name']}\n💰 Paid: ৳{price}\n\n🔑 <b>Details:</b>\n<code>{item['content']}</code>")
 
-# --- MY FILES ---
+# ================= FREE STORE =================
+@bot.message_handler(func=lambda m: m.text == "🎁 Free Store")
+def menu_free_store(message):
+    if is_maintenance(message.from_user.id):
+        return send_maintenance_msg(message.chat.id)
+    joined, missing = check_force_join(message.from_user.id)
+    if not joined:
+        return send_force_join_msg(message.chat.id, missing)
+    show_free_store(message.chat.id, message.from_user.id)
+
+def show_free_store(chat_id, user_id, msg_id=None):
+    user = get_user(user_id)
+    items = db["free_store"]
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    for idx, item in enumerate(items):
+        btn = f"🎁 {item['name']} • CLAIMED" if item.get("sold") else f"🎁 {item['name']} — {item['ref_req']} Refer"
+        markup.add(types.InlineKeyboardButton(btn, callback_data=f"frclaim_{idx}"))
+    text = f"🎁 <b>Free Store (Refer Rewards)</b>\n━━━━━━━━━━━━━━━━━━━━\n👥 আপনার বর্তমান রেফার: <b>{user['referrals']}</b>"
+    if not items:
+        text += "\n\n⚠️ বর্তমানে ফ্রি স্টোরে কোনো প্রোডাক্ট নেই।"
+    if msg_id:
+        bot.edit_message_text(text, chat_id, msg_id, reply_markup=markup)
+    else:
+        bot.send_message(chat_id, text, reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda c: c.data == "open_freestore_cb")
+def cb_open_freestore(call):
+    show_free_store(call.message.chat.id, call.from_user.id, call.message.message_id)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("frclaim_"))
+def cb_free_claim(call):
+    idx = int(call.data.split("_")[1])
+    item = db["free_store"][idx]
+    if item.get("sold"):
+        return bot.answer_callback_query(call.id, "❌ এটি ইতিমধ্যে নেওয়া হয়ে গেছে!", show_alert=True)
+    user = get_user(call.from_user.id)
+    if not is_admin(call.from_user.id) and user["referrals"] < item["ref_req"]:
+        return bot.answer_callback_query(call.id, f"🔒 এটি নিতে {item['ref_req']}টি রেফার লাগবে!", show_alert=True)
+    item["sold"] = True
+    user["downloads"].insert(0, {"name": f"[Free Store] {item['name']}", "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+    save_db()
+    bot.answer_callback_query(call.id, "🎉 ক্লেইম সফল হয়েছে!")
+    if item["type"] == "file":
+        bot.send_document(call.message.chat.id, item["content"], caption=f"🎁 <b>{item['name']}</b>")
+    else:
+        bot.send_message(call.message.chat.id, f"🎁 <b>{item['name']}</b>\n\n🔑 <code>{item['content']}</code>")
+
+# ================= IDEA / FEEDBACK =================
+@bot.message_handler(func=lambda m: m.text == "💡 Idea / Feedback")
+def menu_idea(message):
+    if is_maintenance(message.from_user.id):
+        return send_maintenance_msg(message.chat.id)
+    msg = bot.send_message(message.chat.id, "💡 <b>আপনার আইডিয়া বা মতামত লিখুন!</b> (বাতিল করতে /cancel):")
+    bot.register_next_step_handler(msg, save_user_idea)
+
+def save_user_idea(message):
+    if message.text == "/cancel":
+        return bot.send_message(message.chat.id, "❌ বাতিল করা হয়েছে।")
+    idea_id = len(db["ideas"]) + 1
+    db["ideas"].append({"id": idea_id, "user_id": message.from_user.id, "name": message.from_user.first_name or "User", "text": message.text, "replied": False})
+    save_db()
+    bot.send_message(message.chat.id, "✅ ধন্যবাদ! আপনার আইডিয়া এডমিনের কাছে পাঠানো হয়েছে।")
+    try:
+        markup = types.InlineKeyboardMarkup()
+        markup.add(types.InlineKeyboardButton("✉️ Reply User", callback_data=f"replyidea_{message.from_user.id}_{idea_id}"))
+        bot.send_message(SUPER_ADMIN_ID, f"💡 <b>নতুন আইডিয়া (#{idea_id})</b>\n👤 {message.from_user.first_name}\n💬 {message.text}", reply_markup=markup)
+    except Exception:
+        pass
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("replyidea_"))
+def cb_reply_idea(call):
+    if not has_full_access(call.from_user.id): return
+    _, uid, idea_id = call.data.split("_")
+    msg = bot.send_message(call.message.chat.id, f"ইউজার <code>{uid}</code> কে উত্তর লিখুন:")
+    bot.register_next_step_handler(msg, send_idea_reply, int(uid), int(idea_id))
+
+def send_idea_reply(message, target_uid, idea_id):
+    try:
+        bot.send_message(target_uid, f"📩 <b>Admin Reply (#{idea_id}):</b>\n\n{message.text}")
+        bot.send_message(message.chat.id, "✅ উত্তর পাঠানো হয়েছে!")
+    except Exception:
+        bot.send_message(message.chat.id, "❌ পাঠানো যায়নি।")
+
+# ================= BRONZE, SILVER & PREMIUM =================
+@bot.message_handler(func=lambda m: m.text == "💠 Bronze Free Net")
+def menu_bronze(message):
+    if is_maintenance(message.from_user.id): return send_maintenance_msg(message.chat.id)
+    joined, missing = check_force_join(message.from_user.id)
+    if not joined: return send_force_join_msg(message.chat.id, missing)
+    folders = list(db["bronze_files"].keys())
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    for idx, folder in enumerate(folders):
+        markup.add(types.InlineKeyboardButton(f"{folder} ({len(db['bronze_files'][folder])})", callback_data=f"bfolder_{idx}"))
+    bot.send_message(message.chat.id, f"🥉 <b>Bronze Free Net</b>\n━━━━━━━━━━━━━━━━━━━━\nFree configuration files", reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("bfolder_"))
+def cb_bronze_folder(call):
+    idx = int(call.data.split("_")[1])
+    folder_name = list(db["bronze_files"].keys())[idx]
+    files = db["bronze_files"][folder_name]
+    if not files: return bot.answer_callback_query(call.id, "⚠️ ফোল্ডার খালি!", show_alert=True)
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    for f_idx, f in enumerate(files):
+        markup.add(types.InlineKeyboardButton(f"📄 {f['name']}", callback_data=f"getb_{idx}_{f_idx}"))
+    bot.edit_message_text(f"📂 <b>{folder_name}</b>", call.message.chat.id, call.message.message_id, reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("getb_"))
+def cb_get_bronze_file(call):
+    _, idx, f_idx = call.data.split("_")
+    folder_name = list(db["bronze_files"].keys())[int(idx)]
+    file_obj = db["bronze_files"][folder_name][int(f_idx)]
+    user = get_user(call.from_user.id)
+    user["downloads"].insert(0, {"name": file_obj["name"], "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+    save_db()
+    bot.send_document(call.message.chat.id, file_obj["file_id"], caption=f"✅ <b>{file_obj['name']}</b>")
+
+@bot.message_handler(func=lambda m: m.text == "🆘 Silver Free Net")
+def menu_silver(message):
+    user_id = message.from_user.id
+    if is_maintenance(user_id): return send_maintenance_msg(message.chat.id)
+    joined, missing = check_force_join(user_id)
+    if not joined: return send_force_join_msg(message.chat.id, missing)
+    user = get_user(user_id)
+    req_refs = db["settings"]["silver_ref_req"]
+    if not is_admin(user_id) and user["referrals"] < req_refs:
+        ref_link = f"https://t.me/{bot.get_me().username}?start={user_id}"
+        return bot.send_message(message.chat.id, f"🔒 <b>Silver VIP লক!</b> কমপক্ষে <b>{req_refs}টি রেফার</b> লাগবে।\n🔗 <code>{ref_link}</code>")
+    folders = list(db["silver_files"].keys())
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    for idx, folder in enumerate(folders):
+        markup.add(types.InlineKeyboardButton(f"{folder} ({len(db['silver_files'][folder])})", callback_data=f"sfolder_{idx}"))
+    bot.send_message(message.chat.id, f"🥈 <b>Silver Free Net</b>\n━━━━━━━━━━━━━━━━━━━━\nSilver configuration files", reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("sfolder_"))
+def cb_silver_folder(call):
+    idx = int(call.data.split("_")[1])
+    folder_name = list(db["silver_files"].keys())[idx]
+    files = db["silver_files"][folder_name]
+    if not files: return bot.answer_callback_query(call.id, "⚠️ ফোল্ডার খালি!", show_alert=True)
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    for f_idx, f in enumerate(files):
+        markup.add(types.InlineKeyboardButton(f"🔥 {f['name']}", callback_data=f"gets_{idx}_{f_idx}"))
+    bot.edit_message_text(f"📂 <b>{folder_name}</b>", call.message.chat.id, call.message.message_id, reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("gets_"))
+def cb_get_silver_file(call):
+    _, idx, f_idx = call.data.split("_")
+    folder_name = list(db["silver_files"].keys())[int(idx)]
+    file_obj = db["silver_files"][folder_name][int(f_idx)]
+    user = get_user(call.from_user.id)
+    user["downloads"].insert(0, {"name": file_obj["name"], "time": datetime.now().strftime("%Y-%m-%d %H:%M:%S")})
+    save_db()
+    bot.send_document(call.message.chat.id, file_obj["file_id"], caption=f"🔥 <b>{file_obj['name']}</b>")
+
+@bot.message_handler(func=lambda m: m.text == "💠 Premium Packages")
+def menu_premium(message):
+    if is_maintenance(message.from_user.id): return send_maintenance_msg(message.chat.id)
+    joined, missing = check_force_join(message.from_user.id)
+    if not joined: return send_force_join_msg(message.chat.id, missing)
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    for idx, p in enumerate(db["premium_packages"]):
+        markup.add(types.InlineKeyboardButton(f"🧾 {p['name']} — ৳{p['price']} • {'SOLD' if p.get('sold') else 'BUY'}", callback_data=f"buypkg_{idx}"))
+    bot.send_message(message.chat.id, "💠 <b>Premium Packages</b>\n━━━━━━━━━━━━━━━━━━━━", reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("buypkg_"))
+def cb_buy_pkg(call):
+    idx = int(call.data.split("_")[1])
+    pkg = db["premium_packages"][idx]
+    if pkg.get("sold"): return bot.answer_callback_query(call.id, "❌ SOLD!", show_alert=True)
+    user = get_user(call.from_user.id)
+    price = pkg["price"]
+    if user["bot_balance"] + user["ref_balance"] < price:
+        return bot.answer_callback_query(call.id, f"❌ পর্যাপ্ত ব্যালেন্স নেই! প্রয়োজন ৳{price}", show_alert=True)
+    if user["bot_balance"] >= price:
+        user["bot_balance"] -= price
+    else:
+        rem = price - user["bot_balance"]
+        user["bot_balance"] = 0
+        user["ref_balance"] -= rem
+    pkg["sold"] = True
+    save_db()
+    bot.send_document(call.message.chat.id, pkg["file_id"], caption=f"💎 <b>{pkg['name']}</b> | Paid: ৳{price}")
+
+# ================= OTHER USER MENUS =================
 @bot.message_handler(func=lambda m: m.text == "📁 My Files")
 def menu_my_files(message):
-    user = get_user(message.from_user.id, message.from_user.first_name, message.from_user.username)
+    user = get_user(message.from_user.id)
     dls = user["downloads"][:15]
-    if not dls:
-        body = "আপনি এখনো কোনো ফাইল ডাউনলোড করেননি।"
-    else:
-        body = "\n".join([f"• <b>{d['name']}</b> — {d['time']}" for d in dls])
+    body = "\n".join([f"• <b>{d['name']}</b> — {d['time']}" for d in dls]) if dls else "কোনো ফাইল নেই।"
+    bot.send_message(message.chat.id, f"📁 <b>My Files / Downloads</b>\n━━━━━━━━━━━━━━━━━━━━\n{body}")
 
-    text = f"📁 <b>My Files / Downloads</b>\n━━━━━━━━━━━━━━━━━━━━\n{body}"
-    bot.send_message(message.chat.id, text)
-
-# --- DEPOSIT ---
-@bot.message_handler(func=lambda m: m.text == "💵 Deposit")
-def menu_deposit(message):
-    bot.send_message(message.chat.id, db["settings"]["deposit_info"])
-
-# --- PROFILE & BALANCE ---
 @bot.message_handler(func=lambda m: m.text == "👥 Profile & Balance")
 def menu_profile(message):
     user_id = message.from_user.id
     user = get_user(user_id, message.from_user.first_name, message.from_user.username)
-    req_refs = db["settings"]["silver_ref_req"]
-    access_status = "Silver VIP Unlocked" if (is_admin(user_id) or user["referrals"] >= req_refs) else "None"
-
-    text = (
-        f"👥 <b>Profile & Balance</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"Name: {user['name']}\n"
-        f"User ID: <code>{user_id}</code>\n"
-        f"Username: {user['username']}\n"
-        f"💳 Bot Balance: ৳{user['bot_balance']}\n"
-        f"🎁 Referral Balance: ৳{user['ref_balance']}\n"
-        f"👥 Referrals: {user['referrals']}\n"
-        f"📥 Downloads: {len(user['downloads'])}\n"
-        f"🔑 Access: {access_status}\n"
-        f"🔥 Total credited: ৳{user['total_credited']}"
+    bot.send_message(
+        message.chat.id,
+        f"👥 <b>Profile & Balance</b>\n━━━━━━━━━━━━━━━━━━━━\n"
+        f"Name: {user['name']}\nID: <code>{user_id}</code>\n"
+        f"💳 Bot Balance: ৳{user['bot_balance']}\n🎁 Referral Balance: ৳{user['ref_balance']}\n"
+        f"👥 Referrals: {user['referrals']}\n🔥 Total credited: ৳{user['total_credited']}"
     )
-    bot.send_message(message.chat.id, text)
 
-# --- REFER & EARN ---
 @bot.message_handler(func=lambda m: m.text == "👥 Refer & Earn")
 def menu_refer(message):
     user_id = message.from_user.id
-    user = get_user(user_id, message.from_user.first_name, message.from_user.username)
-    bot_username = bot.get_me().username
-    ref_link = f"https://t.me/{bot_username}?start={user_id}"
-    b1 = db["settings"]["ref_bonus_first5"]
-    b2 = db["settings"]["ref_bonus_after5"]
-
+    user = get_user(user_id)
+    ref_link = f"https://t.me/{bot.get_me().username}?start={user_id}"
     markup = types.InlineKeyboardMarkup()
-    share_url = f"https://t.me/share/url?url={ref_link}&text=Free%20Internet%20VIP%20Files%20Bot!"
-    markup.add(types.InlineKeyboardButton("📤 Share Referral Link", url=share_url))
+    markup.add(types.InlineKeyboardButton("📤 Share Link", url=f"https://t.me/share/url?url={ref_link}"))
+    bot.send_message(message.chat.id, f"👥 <b>Refer & Earn</b>\n🔗 <code>{ref_link}</code>\n👥 Referrals: {user['referrals']}\n🎁 Bonus: ৳{user['ref_balance']}", reply_markup=markup)
 
-    text = (
-        f"👥 <b>Refer & Earn</b>\n"
-        f"━━━━━━━━━━━━━━━━━━━━\n"
-        f"🌐 আপনার লিংক:\n<code>{ref_link}</code>\n\n"
-        f"👥 Total referrals: {user['referrals']}\n"
-        f"🎁 Referral Balance: ৳{user['ref_balance']}\n"
-        f"💳 Referral income: ৳{user['ref_balance']}\n\n"
-        f"প্রথম 5টি Referral: ৳{b1} করে\n"
-        f"পরবর্তী Referral: ৳{b2} করে"
-    )
-    bot.send_message(message.chat.id, text, reply_markup=markup)
-
-# --- REDEEM CODE ---
 @bot.message_handler(func=lambda m: m.text == "🔑 Redeem Code")
 def menu_redeem(message):
-    msg = bot.send_message(message.chat.id, "🎟 আপনার Redeem Code পাঠান। বাতিল করতে /cancel লিখুন।")
+    if is_maintenance(message.from_user.id): return send_maintenance_msg(message.chat.id)
+    msg = bot.send_message(message.chat.id, "🎟 আপনার Redeem Code পাঠান:")
     bot.register_next_step_handler(msg, process_redeem_code)
 
 def process_redeem_code(message):
-    if message.text == "/cancel":
-        bot.send_message(message.chat.id, "❌ বাতিল করা হয়েছে।", reply_markup=main_menu_keyboard(message.from_user.id))
-        return
     code = message.text.strip()
-    user_id = str(message.from_user.id)
-    if code not in db["redeem_codes"]:
-        bot.send_message(message.chat.id, "❌ ভুল বা মেয়াদোত্তীর্ণ Redeem Code!")
-        return
+    uid = str(message.from_user.id)
+    if code not in db["redeem_codes"]: return bot.send_message(message.chat.id, "❌ ভুল কোড!")
     rc = db["redeem_codes"][code]
-    if user_id in rc["used_by"] or rc["uses"] <= 0:
-        bot.send_message(message.chat.id, "⚠️ এই কোডটি ইতিমধ্যে ব্যবহৃত হয়ে গেছে!")
-        return
-
+    if uid in rc["used_by"] or rc["uses"] <= 0: return bot.send_message(message.chat.id, "⚠️ কোডটি ব্যবহৃত!")
     rc["uses"] -= 1
-    rc["used_by"].append(user_id)
+    rc["used_by"].append(uid)
     user = get_user(message.from_user.id)
     user["bot_balance"] += rc["amount"]
     user["total_credited"] += rc["amount"]
     save_db()
-    bot.send_message(message.chat.id, f"🎉 অভিনন্দন! আপনার ব্যালেন্সে <b>৳{rc['amount']}</b> যোগ হয়েছে।")
+    bot.send_message(message.chat.id, f"🎉 ৳{rc['amount']} যোগ হয়েছে!")
 
-# --- EARN BOT MONEY ---
 @bot.message_handler(func=lambda m: m.text == "📌 Earn Bot Money")
 def menu_earn(message):
+    if is_maintenance(message.from_user.id): return send_maintenance_msg(message.chat.id)
     tasks = db["earn_tasks"]
-    if not tasks:
-        bot.send_message(message.chat.id, "এখনো কোনো Earn Task নেই।")
-        return
+    if not tasks: return bot.send_message(message.chat.id, "এখনো কোনো Earn Task নেই।")
     markup = types.InlineKeyboardMarkup(row_width=1)
     for idx, t in enumerate(tasks):
         markup.add(types.InlineKeyboardButton(f"🎯 {t['title']} (+৳{t['reward']})", callback_data=f"task_{idx}"))
-    bot.send_message(message.chat.id, "📌 <b>Earn Bot Money Tasks</b>\nনিচের টাস্কগুলো সম্পন্ন করে টাকা আয় করুন:", reply_markup=markup)
+    bot.send_message(message.chat.id, "📌 <b>Earn Bot Money Tasks</b>", reply_markup=markup)
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("task_"))
 def cb_do_task(call):
     idx = int(call.data.split("_")[1])
-    if idx >= len(db["earn_tasks"]):
-        return
     task = db["earn_tasks"][idx]
     user = get_user(call.from_user.id)
-    if idx in user["completed_tasks"]:
-        bot.answer_callback_query(call.id, "✅ আপনি এই টাস্কটি ইতিমধ্যে সম্পন্ন করেছেন!", show_alert=True)
-        return
+    if idx in user["completed_tasks"]: return bot.answer_callback_query(call.id, "✅ ইতিমধ্যে সম্পন্ন!", show_alert=True)
     user["completed_tasks"].append(idx)
     user["bot_balance"] += task["reward"]
     user["total_credited"] += task["reward"]
     save_db()
-    bot.answer_callback_query(call.id, f"🎉 +৳{task['reward']} যোগ হয়েছে!", show_alert=True)
-    bot.send_message(call.message.chat.id, f"🔗 টাস্ক লিংক: {task['link']}\n✅ রিওয়ার্ড ৳{task['reward']} আপনার একাউন্টে যোগ হয়েছে!")
+    bot.send_message(call.message.chat.id, f"🔗 লিংক: {task['link']}\n✅ +৳{task['reward']} যোগ হয়েছে!")
 
-# --- LEADERBOARD ---
 @bot.message_handler(func=lambda m: m.text == "💠 Leaderboard")
 def menu_leaderboard(message):
-    sorted_users = sorted(
-        db["users"].items(),
-        key=lambda x: x[1].get("referrals", 0),
-        reverse=True
-    )[:10]
-
+    sorted_users = sorted(db["users"].items(), key=lambda x: x[1].get("referrals", 0), reverse=True)[:10]
     medals = ["🥇", "🥈", "🥉"]
     lines = ["🏆 <b>Leaderboard</b>\n━━━━━━━━━━━━━━━━━━━━"]
     for i, (uid, u) in enumerate(sorted_users):
-        prefix = medals[i] if i < 3 else "💠"
-        lines.append(f"{prefix} <b>{u['name']}</b> — {u['referrals']} referrals | ৳{u['total_credited']}")
-
-    if len(lines) == 1:
-        lines.append("এখনো কোনো ডাটা নেই।")
+        lines.append(f"{medals[i] if i < 3 else '💠'} <b>{u['name']}</b> — {u['referrals']} referrals | ৳{u['total_credited']}")
     bot.send_message(message.chat.id, "\n".join(lines))
 
-# --- HOW TO USE ---
 @bot.message_handler(func=lambda m: m.text == "▶️ How to Use")
 def menu_how_to_use(message):
     vid = db["settings"].get("tutorial_video_id")
-    cap = db["settings"].get("tutorial_caption", "🎬 How to Use — Video Tutorial")
-    if vid:
-        bot.send_video(message.chat.id, vid, caption=cap)
-    else:
-        bot.send_message(
-            message.chat.id,
-            f"🎬 <b>How to Use — Guide</b>\n━━━━━━━━━━━━━━━━━━━━\n"
-            f"1️⃣ <b>Bronze Free Net:</b> সবার জন্য ফ্রি ফাইল।\n"
-            f"2️⃣ <b>Silver Free Net:</b> {db['settings']['silver_ref_req']}টি রেফার করলে আনলক হবে।\n"
-            f"3️⃣ <b>Premium Packages:</b> ব্যালেন্স দিয়ে ইউনিক প্রাইভেট ফাইল কিনুন।"
-        )
+    if vid: bot.send_video(message.chat.id, vid, caption=db["settings"].get("tutorial_caption", "🎬 How to Use"))
+    else: bot.send_message(message.chat.id, "🎬 <b>How to Use</b>\n1. Store থেকে প্রোডাক্ট কিনুন।\n2. Free Store ও Silver VIP আনলক করতে রেফার করুন।")
 
-# --- SUPPORT ---
 @bot.message_handler(func=lambda m: m.text == "🙋‍♂️ Support")
 def menu_support(message):
-    sup = db["settings"]["support_user"]
-    bot.send_message(
-        message.chat.id,
-        f"🇧🇩 যেকোনো সমস্যা সমাধানের জন্য এডমিন যোগাযোগ করুন 💛\n\nSupport: {sup}"
-    )
+    bot.send_message(message.chat.id, f"🇧🇩 Support: {db['settings']['support_user']}")
 
-# ================= DUAL ADMIN PANEL =================
+# ================= DUAL ADMIN PANEL (WITH MAINTENANCE BUTTON) =================
 def admin_panel_markup(user_id):
     markup = types.InlineKeyboardMarkup(row_width=2)
-    # Available to both Super Admin & Sub-Admin
+    markup.add(
+        types.InlineKeyboardButton("🛍 Manage Store Cat", callback_data="adm_st_cat"),
+        types.InlineKeyboardButton("➕ Add Store Product", callback_data="adm_st_add")
+    )
+    markup.add(
+        types.InlineKeyboardButton("🎁 Add Free Store Item", callback_data="adm_fr_add"),
+        types.InlineKeyboardButton("💎 Add Premium Pkg", callback_data="adm_add_prem")
+    )
     markup.add(
         types.InlineKeyboardButton("📤 Upload Bronze File", callback_data="adm_up_bronze"),
         types.InlineKeyboardButton("📤 Upload Silver File", callback_data="adm_up_silver")
     )
-    markup.add(
-        types.InlineKeyboardButton("💎 Add Premium Pkg", callback_data="adm_add_prem"),
-        types.InlineKeyboardButton("🗑 Delete Files", callback_data="adm_del_files")
-    )
-
-    # Full Permission Only
     if has_full_access(user_id):
+        m_status = "ON 🔴" if db["settings"].get("maintenance") else "OFF 🟢"
+        markup.add(
+            types.InlineKeyboardButton(f"🚧 Maintenance: {m_status}", callback_data="adm_toggle_maint"),
+            types.InlineKeyboardButton("🗑 Delete Files", callback_data="adm_del_files")
+        )
         markup.add(
             types.InlineKeyboardButton("📢 Force Join Add/Del", callback_data="adm_fsub"),
             types.InlineKeyboardButton("🔢 Set Silver Ref Req", callback_data="adm_set_ref")
@@ -670,377 +779,230 @@ def admin_panel_markup(user_id):
             types.InlineKeyboardButton("📌 Add Earn Task", callback_data="adm_task")
         )
         markup.add(
-            types.InlineKeyboardButton("💵 Set Deposit Info", callback_data="adm_deposit"),
-            types.InlineKeyboardButton("🎬 Set Tutorial Video", callback_data="adm_video")
+            types.InlineKeyboardButton("🎬 Set Tutorial Video", callback_data="adm_video"),
+            types.InlineKeyboardButton("📣 Broadcast All", callback_data="adm_broadcast")
         )
-        markup.add(
-            types.InlineKeyboardButton("📣 Broadcast All", callback_data="adm_broadcast"),
-            types.InlineKeyboardButton("📊 Bot Stats", callback_data="adm_stats")
-        )
-
-    # Super Admin Only (Manage 2nd Admin)
+        markup.add(types.InlineKeyboardButton("📊 Bot Stats", callback_data="adm_stats"))
     if user_id == SUPER_ADMIN_ID:
         markup.add(types.InlineKeyboardButton("👮‍♂️ Manage 2nd Admin", callback_data="adm_manage_2nd"))
-
     return markup
 
 @bot.message_handler(commands=["admin"])
 @bot.message_handler(func=lambda m: m.text == "👑 Admin Panel")
 def open_admin_panel(message):
-    user_id = message.from_user.id
-    if not is_admin(user_id):
-        return
-    role_text = "Super Admin (Full Control)" if user_id == SUPER_ADMIN_ID else (
-        "Admin (Full Access)" if has_full_access(user_id) else "Sub-Admin (Limited Access)"
-    )
-    bot.send_message(
-        message.chat.id,
-        f"👑 <b>Admin Control Panel</b>\n━━━━━━━━━━━━━━━━━━━━\n👤 Role: <b>{role_text}</b>\nনিচের বাটন থেকে অপশন সিলেক্ট করুন:",
-        reply_markup=admin_panel_markup(user_id)
-    )
+    if not is_admin(message.from_user.id): return
+    bot.send_message(message.chat.id, "👑 <b>Admin Control Panel</b>", reply_markup=admin_panel_markup(message.from_user.id))
 
-# --- Manage 2nd Admin (Super Admin Exclusive) ---
+@bot.callback_query_handler(func=lambda c: c.data == "adm_toggle_maint")
+def cb_toggle_maint(call):
+    if not has_full_access(call.from_user.id): return
+    curr = db["settings"].get("maintenance", False)
+    db["settings"]["maintenance"] = not curr
+    save_db()
+    status_txt = "চালু (ON 🔴)" if db["settings"]["maintenance"] else "বন্ধ (OFF 🟢)"
+    bot.answer_callback_query(call.id, f"🚧 Maintenance Mode এখন {status_txt}", show_alert=True)
+    bot.edit_message_reply_markup(call.message.chat.id, call.message.message_id, reply_markup=admin_panel_markup(call.from_user.id))
+
+# --- Store Category & Products ---
+@bot.callback_query_handler(func=lambda c: c.data == "adm_st_cat")
+def cb_adm_st_cat(call):
+    msg = bot.send_message(call.message.chat.id, "🛍 নতুন Store Category এর নাম লিখুন:")
+    bot.register_next_step_handler(msg, lambda m: (db["store_categories"].setdefault(m.text.strip(), []), save_db(), bot.send_message(m.chat.id, f"✅ ক্যাটাগরি <b>{m.text.strip()}</b> তৈরি হয়েছে!")))
+
+@bot.callback_query_handler(func=lambda c: c.data == "adm_st_add")
+def cb_adm_st_add(call):
+    cats = list(db["store_categories"].keys())
+    if not cats: return bot.answer_callback_query(call.id, "আগে Category তৈরি করুন!", show_alert=True)
+    markup = types.InlineKeyboardMarkup(row_width=2)
+    for c in cats: markup.add(types.InlineKeyboardButton(c, callback_data=f"staddc_{c}"))
+    bot.edit_message_text("কোন ক্যাটাগরিতে প্রোডাক্ট অ্যাড করবেন?", call.message.chat.id, call.message.message_id, reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("staddc_"))
+def cb_st_add_name(call):
+    cat = call.data.replace("staddc_", "", 1)
+    msg = bot.send_message(call.message.chat.id, f"🛍 <b>{cat}</b>-এ প্রোডাক্টের নাম লিখুন:")
+    bot.register_next_step_handler(msg, lambda m: bot.register_next_step_handler(bot.send_message(m.chat.id, "💰 দাম কত টাকা? (সংখ্যা):"), st_step_content, cat, m.text.strip()))
+
+def st_step_content(message, cat, name):
+    if not message.text.isdigit(): return bot.send_message(message.chat.id, "❌ শুধু সংখ্যা দিন।")
+    msg = bot.send_message(message.chat.id, "📤 এখন Account Details (Text) অথবা Cookie File (Document) পাঠান:")
+    bot.register_next_step_handler(msg, st_step_save, cat, name, int(message.text))
+
+def st_step_save(message, cat, name, price):
+    ptype, content = ("file", message.document.file_id) if message.document else ("text", message.text)
+    db["store_categories"][cat].append({"name": name, "price": price, "type": ptype, "content": content, "sold": False})
+    save_db()
+    bot.send_message(message.chat.id, f"✅ স্টোরে যুক্ত হয়েছে: {name} — ৳{price}")
+    notify_all_users(f"🆕 <b>নতুন প্রোডাক্ট!</b>\n🛍 {cat} | {name}\n💰 ৳{price}", "🛒 View Store", "open_store_cb")
+
+@bot.callback_query_handler(func=lambda c: c.data == "adm_fr_add")
+def cb_adm_fr_add(call):
+    msg = bot.send_message(call.message.chat.id, "🎁 Free Store প্রোডাক্টের নাম লিখুন:")
+    bot.register_next_step_handler(msg, lambda m: bot.register_next_step_handler(bot.send_message(m.chat.id, "🔢 কয়টি রেফার লাগবে?:"), fr_step_content, m.text.strip()))
+
+def fr_step_content(message, name):
+    if not message.text.isdigit(): return
+    msg = bot.send_message(message.chat.id, "📤 Account Details (Text) অথবা Cookie File পাঠান:")
+    bot.register_next_step_handler(msg, fr_step_save, name, int(message.text))
+
+def fr_step_save(message, name, ref_req):
+    ptype, content = ("file", message.document.file_id) if message.document else ("text", message.text)
+    db["free_store"].append({"name": name, "ref_req": ref_req, "type": ptype, "content": content, "sold": False})
+    save_db()
+    bot.send_message(message.chat.id, f"✅ Free Store-এ যুক্ত হয়েছে: {name}")
+    notify_all_users(f"🎁 <b>Free Store-এ নতুন আইটেম!</b>\n📦 {name} ({ref_req} Refer)", "🎁 Open Free Store", "open_freestore_cb")
+
+# --- Admin Management, Files, FSub, Settings ---
 @bot.callback_query_handler(func=lambda c: c.data == "adm_manage_2nd")
 def cb_manage_2nd(call):
-    if call.from_user.id != SUPER_ADMIN_ID:
-        return
+    if call.from_user.id != SUPER_ADMIN_ID: return
     sec_str = str(SECOND_ADMIN_ID)
     exists = sec_str in db["admins"]
     full = db["admins"].get(sec_str, {}).get("full_access", False)
-
-    status = "Active" if exists else "Removed ❌"
-    perm = "Full Admin ✅" if full else "Limited (Upload Only) ⚠️"
-
     markup = types.InlineKeyboardMarkup(row_width=1)
     if exists:
-        if not full:
-            markup.add(types.InlineKeyboardButton("⬆️ Give Full Admin Permission", callback_data="sec_full_on"))
-        else:
-            markup.add(types.InlineKeyboardButton("⬇️ Set Limited Permission", callback_data="sec_full_off"))
+        markup.add(types.InlineKeyboardButton("⬇️ Set Limited" if full else "⬆️ Give Full Permission", callback_data="sec_full_off" if full else "sec_full_on"))
         markup.add(types.InlineKeyboardButton("🗑 Remove 2nd Admin", callback_data="sec_remove"))
     else:
         markup.add(types.InlineKeyboardButton("➕ Re-Add 2nd Admin", callback_data="sec_readd"))
-    markup.add(types.InlineKeyboardButton("🔙 Back to Admin Panel", callback_data="adm_home"))
-
-    bot.edit_message_text(
-        f"👮‍♂️ <b>2nd Admin Management</b>\n━━━━━━━━━━━━━━━━━━━━\n"
-        f"🆔 Admin ID: <code>{SECOND_ADMIN_ID}</code>\n"
-        f"📌 Status: <b>{status}</b>\n"
-        f"🔑 Permission: <b>{perm}</b>",
-        call.message.chat.id,
-        call.message.message_id,
-        reply_markup=markup
-    )
+    bot.edit_message_text(f"👮‍♂️ <b>2nd Admin:</b> <code>{SECOND_ADMIN_ID}</code>\nStatus: {'Active' if exists else 'Removed'}\nFull Access: {full}", call.message.chat.id, call.message.message_id, reply_markup=markup)
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("sec_"))
 def cb_sec_actions(call):
-    if call.from_user.id != SUPER_ADMIN_ID:
-        return
+    if call.from_user.id != SUPER_ADMIN_ID: return
     sec_str = str(SECOND_ADMIN_ID)
-    act = call.data
-    if act == "sec_full_on":
-        db["admins"][sec_str]["full_access"] = True
-        bot.answer_callback_query(call.id, "✅ ২য় এডমিনকে ফুল পারমিশন দেওয়া হয়েছে!")
-    elif act == "sec_full_off":
-        db["admins"][sec_str]["full_access"] = False
-        bot.answer_callback_query(call.id, "✅ ২য় এডমিনের ফুল পারমিশন সরানো হয়েছে!")
-    elif act == "sec_remove":
-        db["admins"].pop(sec_str, None)
-        bot.answer_callback_query(call.id, "🗑 ২য় এডমিনকে রিমুভ করা হয়েছে!")
-    elif act == "sec_readd":
-        db["admins"][sec_str] = {"role": "sub", "full_access": False}
-        bot.answer_callback_query(call.id, "✅ ২য় এডমিনকে পুনরায় যুক্ত করা হয়েছে!")
+    if call.data == "sec_full_on": db["admins"][sec_str]["full_access"] = True
+    elif call.data == "sec_full_off": db["admins"][sec_str]["full_access"] = False
+    elif call.data == "sec_remove": db["admins"].pop(sec_str, None)
+    elif call.data == "sec_readd": db["admins"][sec_str] = {"role": "sub", "full_access": False}
     save_db()
     cb_manage_2nd(call)
 
-@bot.callback_query_handler(func=lambda c: c.data == "adm_home")
-def cb_adm_home(call):
-    user_id = call.from_user.id
-    if not is_admin(user_id):
-        return
-    bot.edit_message_text(
-        "👑 <b>Admin Control Panel</b>\nনিচের বাটন থেকে অপশন সিলেক্ট করুন:",
-        call.message.chat.id,
-        call.message.message_id,
-        reply_markup=admin_panel_markup(user_id)
-    )
-
-# --- Upload Bronze / Silver Files ---
 @bot.callback_query_handler(func=lambda c: c.data in ["adm_up_bronze", "adm_up_silver"])
 def cb_choose_upload_folder(call):
-    if not is_admin(call.from_user.id):
-        return
     cat = "bronze" if call.data == "adm_up_bronze" else "silver"
-    folders = list(db[f"{cat}_files"].keys())
     markup = types.InlineKeyboardMarkup(row_width=1)
-    for idx, f in enumerate(folders):
+    for idx, f in enumerate(db[f"{cat}_files"].keys()):
         markup.add(types.InlineKeyboardButton(f, callback_data=f"upcat_{cat}_{idx}"))
-    bot.edit_message_text(
-        f"📂 কোন ফোল্ডারে ফাইল আপলোড করবেন সিলেক্ট করুন ({cat.upper()}):",
-        call.message.chat.id,
-        call.message.message_id,
-        reply_markup=markup
-    )
+    bot.edit_message_text(f"📂 ফোল্ডার সিলেক্ট করুন ({cat.upper()}):", call.message.chat.id, call.message.message_id, reply_markup=markup)
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("upcat_"))
 def cb_ask_file(call):
-    if not is_admin(call.from_user.id):
-        return
     _, cat, idx = call.data.split("_")
-    idx = int(idx)
-    folder_name = list(db[f"{cat}_files"].keys())[idx]
-    msg = bot.send_message(
-        call.message.chat.id,
-        f"📤 <b>{folder_name}</b> ফোল্ডারে আপলোডের জন্য এখন ফাইলটি পাঠান (Document হিসেবে)।"
-    )
+    folder_name = list(db[f"{cat}_files"].keys())[int(idx)]
+    msg = bot.send_message(call.message.chat.id, f"📤 <b>{folder_name}</b>-এর জন্য ফাইল পাঠান:")
     bot.register_next_step_handler(msg, save_uploaded_file, cat, folder_name)
 
 def save_uploaded_file(message, cat, folder_name):
-    if not is_admin(message.from_user.id):
-        return
-    if not message.document:
-        bot.send_message(message.chat.id, "❌ দয়া করে একটি ফাইল (Document) পাঠান।")
-        return
-    file_id = message.document.file_id
-    file_name = message.caption.strip() if message.caption else message.document.file_name
-    db[f"{cat}_files"][folder_name].append({"name": file_name, "file_id": file_id})
+    if not message.document: return bot.send_message(message.chat.id, "❌ Document পাঠান।")
+    fname = message.caption.strip() if message.caption else message.document.file_name
+    db[f"{cat}_files"][folder_name].append({"name": fname, "file_id": message.document.file_id})
     save_db()
-    bot.send_message(message.chat.id, f"✅ ফাইল সফলভাবে যুক্ত হয়েছে!\n📂 Folder: {folder_name}\n📄 Name: {file_name}")
+    bot.send_message(message.chat.id, f"✅ ফাইল যুক্ত হয়েছে: {fname}")
+    notify_all_users(f"🆕 <b>নতুন ফ্রি নেট ফাইল!</b>\n📂 {folder_name}\n📄 {fname}")
 
-# --- Add Premium Package ---
 @bot.callback_query_handler(func=lambda c: c.data == "adm_add_prem")
 def cb_add_prem(call):
-    if not is_admin(call.from_user.id):
-        return
-    msg = bot.send_message(call.message.chat.id, "💎 প্রিমিয়াম প্যাকেজের নাম লিখুন (যেমন: <code>Slowdns 500GB Personal</code>):")
-    bot.register_next_step_handler(msg, prem_step_price)
-
-def prem_step_price(message):
-    pkg_name = message.text.strip()
-    msg = bot.send_message(message.chat.id, "💰 এই প্যাকেজটির দাম কত টাকা হবে? (শুধু সংখ্যা লিখুন, যেমন: <code>200</code>):")
-    bot.register_next_step_handler(msg, prem_step_file, pkg_name)
+    msg = bot.send_message(call.message.chat.id, "💎 প্রিমিয়াম প্যাকেজের নাম লিখুন:")
+    bot.register_next_step_handler(msg, lambda m: bot.register_next_step_handler(bot.send_message(m.chat.id, "💰 দাম (সংখ্যা):"), prem_step_file, m.text.strip()))
 
 def prem_step_file(message, pkg_name):
-    if not message.text.isdigit():
-        bot.send_message(message.chat.id, "❌ ভুল দাম! শুধু ইংরেজি সংখ্যা দিন।")
-        return
-    price = int(message.text)
-    msg = bot.send_message(message.chat.id, "📤 এখন এই প্যাকেজের ফাইলটি (Document) আপলোড করুন:")
-    bot.register_next_step_handler(msg, prem_step_save, pkg_name, price)
+    if not message.text.isdigit(): return
+    msg = bot.send_message(message.chat.id, "📤 ফাইলটি আপলোড করুন:")
+    bot.register_next_step_handler(msg, prem_step_save, pkg_name, int(message.text))
 
 def prem_step_save(message, pkg_name, price):
-    if not message.document:
-        bot.send_message(message.chat.id, "❌ ফাইল পাওয়া যায়নি। আবার চেষ্টা করুন।")
-        return
-    db["premium_packages"].append({
-        "name": pkg_name,
-        "price": price,
-        "file_id": message.document.file_id,
-        "sold": False
-    })
+    if not message.document: return
+    db["premium_packages"].append({"name": pkg_name, "price": price, "file_id": message.document.file_id, "sold": False})
     save_db()
-    bot.send_message(message.chat.id, f"✅ Premium Package যুক্ত হয়েছে!\n📦 {pkg_name} — ৳{price}")
+    bot.send_message(message.chat.id, f"✅ Premium Package যুক্ত হয়েছে: {pkg_name}")
 
-# --- Delete Files ---
 @bot.callback_query_handler(func=lambda c: c.data == "adm_del_files")
 def cb_del_files(call):
-    if not is_admin(call.from_user.id):
-        return
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
-        types.InlineKeyboardButton("🗑 Clear All Bronze Files", callback_data="clr_bronze"),
-        types.InlineKeyboardButton("🗑 Clear All Silver Files", callback_data="clr_silver"),
-        types.InlineKeyboardButton("🗑 Clear All Premium Packages", callback_data="clr_prem")
+        types.InlineKeyboardButton("🗑 Clear Bronze Files", callback_data="clr_bronze"),
+        types.InlineKeyboardButton("🗑 Clear Silver Files", callback_data="clr_silver"),
+        types.InlineKeyboardButton("🗑 Clear Premium Packages", callback_data="clr_prem")
     )
-    bot.edit_message_text("কোন ক্যাটাগরির ফাইল ডিলিট/ক্লিয়ার করবেন?", call.message.chat.id, call.message.message_id, reply_markup=markup)
+    bot.edit_message_text("কোনটি ক্লিয়ার করবেন?", call.message.chat.id, call.message.message_id, reply_markup=markup)
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("clr_"))
 def cb_clear_cat(call):
-    if not is_admin(call.from_user.id):
-        return
-    target = call.data.split("_")[1]
-    if target == "bronze":
-        for k in db["bronze_files"]:
-            db["bronze_files"][k] = []
-    elif target == "silver":
-        for k in db["silver_files"]:
-            db["silver_files"][k] = []
-    elif target == "prem":
+    t = call.data.split("_")[1]
+    if t == "bronze":
+        for k in db["bronze_files"]: db["bronze_files"][k] = []
+    elif t == "silver":
+        for k in db["silver_files"]: db["silver_files"][k] = []
+    elif t == "prem":
         db["premium_packages"] = []
     save_db()
-    bot.answer_callback_query(call.id, "✅ সব ফাইল ডিলিট করা হয়েছে!", show_alert=True)
+    bot.answer_callback_query(call.id, "✅ ক্লিয়ার করা হয়েছে!", show_alert=True)
 
-# --- Force Join Management ---
 @bot.callback_query_handler(func=lambda c: c.data == "adm_fsub")
 def cb_adm_fsub(call):
-    if not has_full_access(call.from_user.id):
-        return
-    chs = db["settings"]["force_channels"]
-    text = "📢 <b>Force Join Channels:</b>\n" + ("\n".join([f"• {c['name']} ({c['id']})" for c in chs]) if chs else "কোনো চ্যানেল নেই।")
     markup = types.InlineKeyboardMarkup(row_width=2)
-    markup.add(
-        types.InlineKeyboardButton("➕ Add Channel", callback_data="fsub_add"),
-        types.InlineKeyboardButton("🗑 Clear All", callback_data="fsub_clear")
-    )
-    bot.edit_message_text(text, call.message.chat.id, call.message.message_id, reply_markup=markup)
+    markup.add(types.InlineKeyboardButton("➕ Add", callback_data="fsub_add"), types.InlineKeyboardButton("🗑 Clear", callback_data="fsub_clear"))
+    bot.edit_message_text("📢 Force Join Channels:", call.message.chat.id, call.message.message_id, reply_markup=markup)
 
 @bot.callback_query_handler(func=lambda c: c.data == "fsub_add")
 def cb_fsub_add(call):
-    if not has_full_access(call.from_user.id):
-        return
-    msg = bot.send_message(
-        call.message.chat.id,
-        "চ্যানেলের ইউজারনেম বা আইডি এবং লিংক এভাবে পাঠান:\n<code>@channelusername | https://t.me/channelusername | Channel Name</code>\n\n(বটকে অবশ্যই চ্যানেলের এডমিন বানাতে হবে)"
-    )
-    bot.register_next_step_handler(msg, save_fsub_channel)
-
-def save_fsub_channel(message):
-    parts = [p.strip() for p in message.text.split("|")]
-    if len(parts) < 2:
-        bot.send_message(message.chat.id, "❌ ফরম্যাট সঠিক হয়নি।")
-        return
-    cid = parts[0]
-    link = parts[1]
-    cname = parts[2] if len(parts) > 2 else "Official Channel"
-    db["settings"]["force_channels"].append({"id": cid, "link": link, "name": cname})
-    save_db()
-    bot.send_message(message.chat.id, f"✅ Force Join চ্যানেল যুক্ত হয়েছে: {cname}")
+    msg = bot.send_message(call.message.chat.id, "<code>@username | https://t.me/username | Name</code>")
+    bot.register_next_step_handler(msg, lambda m: (db["settings"]["force_channels"].append({"id": m.text.split("|")[0].strip(), "link": m.text.split("|")[1].strip(), "name": m.text.split("|")[2].strip() if len(m.text.split("|")) > 2 else "Channel"}), save_db(), bot.send_message(m.chat.id, "✅ যুক্ত হয়েছে!")))
 
 @bot.callback_query_handler(func=lambda c: c.data == "fsub_clear")
 def cb_fsub_clear(call):
-    if not has_full_access(call.from_user.id):
-        return
     db["settings"]["force_channels"] = []
     save_db()
-    bot.answer_callback_query(call.id, "✅ সব Force Join চ্যানেল রিমুভ করা হয়েছে!", show_alert=True)
+    bot.answer_callback_query(call.id, "✅ রিমুভ করা হয়েছে!", show_alert=True)
 
-# --- Set Silver Referral Requirement ---
 @bot.callback_query_handler(func=lambda c: c.data == "adm_set_ref")
 def cb_adm_set_ref(call):
-    if not has_full_access(call.from_user.id):
-        return
-    msg = bot.send_message(
-        call.message.chat.id,
-        f"বর্তমান Silver Free Net রেফার শর্ত: <b>{db['settings']['silver_ref_req']}</b>\nনতুন সংখ্যা লিখুন (যেমন: <code>2</code>):"
-    )
-    bot.register_next_step_handler(msg, save_silver_ref_req)
+    msg = bot.send_message(call.message.chat.id, "Silver রেফার সংখ্যা লিখুন:")
+    bot.register_next_step_handler(msg, lambda m: (db["settings"].__setitem__("silver_ref_req", int(m.text)), save_db(), bot.send_message(m.chat.id, "✅ আপডেট হয়েছে!")) if m.text.isdigit() else None)
 
-def save_silver_ref_req(message):
-    if not message.text.isdigit():
-        bot.send_message(message.chat.id, "❌ শুধু সংখ্যা লিখুন।")
-        return
-    db["settings"]["silver_ref_req"] = int(message.text)
-    save_db()
-    bot.send_message(message.chat.id, f"✅ Silver Free Net রেফার শর্ত এখন <b>{message.text}টি</b> সেট করা হয়েছে।")
-
-# --- Redeem Code Creator ---
 @bot.callback_query_handler(func=lambda c: c.data == "adm_redeem")
 def cb_adm_redeem(call):
-    if not has_full_access(call.from_user.id):
-        return
-    msg = bot.send_message(
-        call.message.chat.id,
-        "🎟 কোড তৈরি করতে এভাবে লিখুন:\n<code>CODE | টাকার_পরিমাণ | কতজন_ব্যবহার_করবে</code>\nউদাহরণ: <code>RAFIM50 | 50 | 10</code>"
-    )
+    msg = bot.send_message(call.message.chat.id, "<code>CODE | AMOUNT | LIMIT</code>")
     bot.register_next_step_handler(msg, save_redeem_code)
 
 def save_redeem_code(message):
-    parts = [p.strip() for p in message.text.split("|")]
-    if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
-        bot.send_message(message.chat.id, "❌ ফরম্যাট ভুল হয়েছে।")
-        return
-    code, amt, uses = parts[0], int(parts[1]), int(parts[2])
-    db["redeem_codes"][code] = {"amount": amt, "uses": uses, "used_by": []}
-    save_db()
-    bot.send_message(message.chat.id, f"✅ Redeem Code তৈরি হয়েছে: <code>{code}</code> (৳{amt}, Limit: {uses})")
+    p = [x.strip() for x in message.text.split("|")]
+    if len(p) == 3 and p[1].isdigit() and p[2].isdigit():
+        db["redeem_codes"][p[0]] = {"amount": int(p[1]), "uses": int(p[2]), "used_by": []}
+        save_db()
+        bot.send_message(message.chat.id, f"✅ কোড তৈরি: <code>{p[0]}</code>")
 
-# --- Add Earn Task ---
 @bot.callback_query_handler(func=lambda c: c.data == "adm_task")
 def cb_adm_task(call):
-    if not has_full_access(call.from_user.id):
-        return
-    msg = bot.send_message(
-        call.message.chat.id,
-        "📌 নতুন টাস্ক যোগ করতে লিখুন:\n<code>টাস্কের_নাম | লিংক | রিওয়ার্ড_টাকা</code>\nউদাহরণ: <code>Join Telegram | https://t.me/bdgiveaways24 | 5</code>"
-    )
+    msg = bot.send_message(call.message.chat.id, "<code>Title | Link | Reward</code>")
     bot.register_next_step_handler(msg, save_earn_task)
 
 def save_earn_task(message):
-    parts = [p.strip() for p in message.text.split("|")]
-    if len(parts) != 3 or not parts[2].isdigit():
-        bot.send_message(message.chat.id, "❌ ফরম্যাট ভুল হয়েছে।")
-        return
-    db["earn_tasks"].append({"title": parts[0], "link": parts[1], "reward": int(parts[2])})
-    save_db()
-    bot.send_message(message.chat.id, f"✅ Earn Task যুক্ত হয়েছে: {parts[0]} (+৳{parts[2]})")
+    p = [x.strip() for x in message.text.split("|")]
+    if len(p) == 3 and p[2].isdigit():
+        db["earn_tasks"].append({"title": p[0], "link": p[1], "reward": int(p[2])})
+        save_db()
+        bot.send_message(message.chat.id, "✅ টাস্ক যুক্ত হয়েছে!")
 
-# --- Set Deposit Info ---
-@bot.callback_query_handler(func=lambda c: c.data == "adm_deposit")
-def cb_adm_deposit(call):
-    if not has_full_access(call.from_user.id):
-        return
-    msg = bot.send_message(call.message.chat.id, "💵 আপনার bKash / Nagad নাম্বার ও ডিপোজিট নিয়মাবলি লিখে পাঠান:")
-    bot.register_next_step_handler(msg, save_deposit_info)
-
-def save_deposit_info(message):
-    db["settings"]["deposit_info"] = message.text
-    save_db()
-    bot.send_message(message.chat.id, "✅ Deposit তথ্য আপডেট করা হয়েছে!")
-
-# --- Set Tutorial Video ---
 @bot.callback_query_handler(func=lambda c: c.data == "adm_video")
 def cb_adm_video(call):
-    if not has_full_access(call.from_user.id):
-        return
-    msg = bot.send_message(call.message.chat.id, "🎬 How to Use সেকশনের জন্য একটি ভিডিও পাঠান:")
-    bot.register_next_step_handler(msg, save_tutorial_video)
+    msg = bot.send_message(call.message.chat.id, "🎬 How to Use ভিডিও পাঠান:")
+    bot.register_next_step_handler(msg, lambda m: (db["settings"].__setitem__("tutorial_video_id", m.video.file_id), save_db(), bot.send_message(m.chat.id, "✅ সেট হয়েছে!")) if m.video else None)
 
-def save_tutorial_video(message):
-    if not message.video:
-        bot.send_message(message.chat.id, "❌ দয়া করে একটি ভিডিও ফাইল পাঠান।")
-        return
-    db["settings"]["tutorial_video_id"] = message.video.file_id
-    save_db()
-    bot.send_message(message.chat.id, "✅ Tutorial Video সেট করা হয়েছে!")
-
-# --- Broadcast ---
 @bot.callback_query_handler(func=lambda c: c.data == "adm_broadcast")
 def cb_adm_broadcast(call):
-    if not has_full_access(call.from_user.id):
-        return
-    msg = bot.send_message(call.message.chat.id, "📣 সব ইউজারকে পাঠানোর জন্য মেসেজটি লিখুন:")
-    bot.register_next_step_handler(msg, run_broadcast)
+    msg = bot.send_message(call.message.chat.id, "📣 ব্রডকাস্ট মেসেজ লিখুন:")
+    bot.register_next_step_handler(msg, lambda m: (notify_all_users(f"📢 <b>Admin Notice:</b>\n\n{m.text}"), bot.send_message(m.chat.id, "✅ ব্রডকাস্ট শুরু হয়েছে!")))
 
-def run_broadcast(message):
-    sent = 0
-    for uid in list(db["users"].keys()):
-        try:
-            bot.send_message(int(uid), f"📢 <b>Admin Notice:</b>\n\n{message.text}")
-            sent += 1
-            time.sleep(0.05)
-        except Exception:
-            pass
-    bot.send_message(message.chat.id, f"✅ মোট {sent} জন ইউজারকে ব্রডকাস্ট পাঠানো হয়েছে।")
-
-# --- Stats ---
 @bot.callback_query_handler(func=lambda c: c.data == "adm_stats")
 def cb_adm_stats(call):
-    if not has_full_access(call.from_user.id):
-        return
-    total_users = len(db["users"])
-    b_count = sum(len(v) for v in db["bronze_files"].values())
-    s_count = sum(len(v) for v in db["silver_files"].values())
-    p_count = len(db["premium_packages"])
-    bot.answer_callback_query(
-        call.id,
-        f"👥 Users: {total_users} | Bronze: {b_count} | Silver: {s_count} | Premium: {p_count}",
-        show_alert=True
-    )
+    bot.answer_callback_query(call.id, f"👥 Users: {len(db['users'])} | Store Cats: {len(db['store_categories'])} | Pending Dep: {sum(1 for x in db['pending_deposits'].values() if x['status']=='pending')}", show_alert=True)
 
-# ================= RENDER KEEP-ALIVE & POLLING =================
-@app.route("/")
+# ================= RENDER KEEP-ALIVE =================
+@app.route("/", methods=["GET"])
 def health_check():
-    return "FREE NET VIP TRICK BOT IS RUNNING 24/7!", 200
+    return "FREE NET & STORE BOT RUNNING 24/7!", 200
 
 def run_web():
     port = int(os.environ.get("PORT", 10000))
