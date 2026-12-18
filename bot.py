@@ -80,7 +80,7 @@ def load_db():
         "store_categories": {"Netflix": [], "VPN": []},
         "free_store": [],
         "ideas": [],
-        "pending_deposits": {},  # {"DEP123": {"user_id": 123, "name": "...", "amount": 100, "trx": "...", "status": "pending"}}
+        "pending_deposits": {},
         "redeem_codes": {},
         "earn_tasks": []
     }
@@ -341,7 +341,6 @@ def dep_step_trx(message, amount):
         f"⏳ এডমিন চেক করে দ্রুত Approve করে দেবেন।"
     )
 
-    # Notify Admins with Approve / Reject buttons
     markup = types.InlineKeyboardMarkup(row_width=2)
     markup.add(
         types.InlineKeyboardButton("✅ Approve", callback_data=f"depapp_{dep_id}"),
@@ -403,7 +402,7 @@ def cb_admin_dep_action(call):
         try:
             bot.send_message(
                 target_uid,
-                f"❌ <b>আপনার Deposit Request টি Reject করা হয়েছে।</b>\n🆔 ID: <code>{dep_id}</code>\n💰 পরিমাণ: ৳{amount}\n\nসঠিক তথ্য দিয়ে আবার চেষ্টা করুন অথবা সাপোর্টে যোগাযোগ করুন: {db['settings']['support_user']}"
+                f"❌ <b>আপনার Deposit Request টি Reject করা হয়েছে।</b>\n🆔 ID: <code>{dep_id}</code>\n💰 পরিমাণ: ৳{amount}\n\nসাপোর্টে যোগাযোগ করুন: {db['settings']['support_user']}"
             )
         except Exception:
             pass
@@ -425,6 +424,8 @@ def show_store_categories(chat_id, msg_id=None):
         avail = sum(1 for x in db["store_categories"][c] if not x.get("sold"))
         markup.add(types.InlineKeyboardButton(f"🛍 {c} ({avail})", callback_data=f"stcat_{c}"))
     text = "🛒 <b>Digital Store</b>\n━━━━━━━━━━━━━━━━━━━━\nনেটফ্লিক্স, ভিপিএন, কুকি ও প্রিমিয়াম অ্যাকাউন্ট কিনতে ক্যাটাগরি সিলেক্ট করুন:"
+    if not cats:
+        text += "\n\n⚠️ বর্তমানে কোনো ক্যাটাগরি নেই।"
     if msg_id:
         bot.edit_message_text(text, chat_id, msg_id, reply_markup=markup)
     else:
@@ -453,7 +454,9 @@ def cb_store_category(call):
 def cb_store_buy(call):
     parts = call.data.split("_", 2)
     cat, idx = parts[1], int(parts[2])
-    item = db["store_categories"].get(cat, [])[idx]
+    items = db["store_categories"].get(cat, [])
+    if idx >= len(items): return
+    item = items[idx]
     if item.get("sold"):
         return bot.answer_callback_query(call.id, "❌ ইতিমধ্যে বিক্রি (SOLD) হয়ে গেছে!", show_alert=True)
     user = get_user(call.from_user.id, call.from_user.first_name, call.from_user.username)
@@ -508,6 +511,7 @@ def cb_open_freestore(call):
 @bot.callback_query_handler(func=lambda c: c.data.startswith("frclaim_"))
 def cb_free_claim(call):
     idx = int(call.data.split("_")[1])
+    if idx >= len(db["free_store"]): return
     item = db["free_store"][idx]
     if item.get("sold"):
         return bot.answer_callback_query(call.id, "❌ এটি ইতিমধ্যে নেওয়া হয়ে গেছে!", show_alert=True)
@@ -566,6 +570,7 @@ def menu_bronze(message):
     joined, missing = check_force_join(message.from_user.id)
     if not joined: return send_force_join_msg(message.chat.id, missing)
     folders = list(db["bronze_files"].keys())
+    if not folders: return bot.send_message(message.chat.id, "⚠️ বর্তমানে কোনো ফোল্ডার নেই।")
     markup = types.InlineKeyboardMarkup(row_width=1)
     for idx, folder in enumerate(folders):
         markup.add(types.InlineKeyboardButton(f"{folder} ({len(db['bronze_files'][folder])})", callback_data=f"bfolder_{idx}"))
@@ -574,7 +579,9 @@ def menu_bronze(message):
 @bot.callback_query_handler(func=lambda c: c.data.startswith("bfolder_"))
 def cb_bronze_folder(call):
     idx = int(call.data.split("_")[1])
-    folder_name = list(db["bronze_files"].keys())[idx]
+    folders = list(db["bronze_files"].keys())
+    if idx >= len(folders): return
+    folder_name = folders[idx]
     files = db["bronze_files"][folder_name]
     if not files: return bot.answer_callback_query(call.id, "⚠️ ফোল্ডার খালি!", show_alert=True)
     markup = types.InlineKeyboardMarkup(row_width=1)
@@ -604,6 +611,7 @@ def menu_silver(message):
         ref_link = f"https://t.me/{bot.get_me().username}?start={user_id}"
         return bot.send_message(message.chat.id, f"🔒 <b>Silver VIP লক!</b> কমপক্ষে <b>{req_refs}টি রেফার</b> লাগবে।\n🔗 <code>{ref_link}</code>")
     folders = list(db["silver_files"].keys())
+    if not folders: return bot.send_message(message.chat.id, "⚠️ বর্তমানে কোনো ফোল্ডার নেই।")
     markup = types.InlineKeyboardMarkup(row_width=1)
     for idx, folder in enumerate(folders):
         markup.add(types.InlineKeyboardButton(f"{folder} ({len(db['silver_files'][folder])})", callback_data=f"sfolder_{idx}"))
@@ -612,7 +620,9 @@ def menu_silver(message):
 @bot.callback_query_handler(func=lambda c: c.data.startswith("sfolder_"))
 def cb_silver_folder(call):
     idx = int(call.data.split("_")[1])
-    folder_name = list(db["silver_files"].keys())[idx]
+    folders = list(db["silver_files"].keys())
+    if idx >= len(folders): return
+    folder_name = folders[idx]
     files = db["silver_files"][folder_name]
     if not files: return bot.answer_callback_query(call.id, "⚠️ ফোল্ডার খালি!", show_alert=True)
     markup = types.InlineKeyboardMarkup(row_width=1)
@@ -749,11 +759,11 @@ def menu_how_to_use(message):
 def menu_support(message):
     bot.send_message(message.chat.id, f"🇧🇩 Support: {db['settings']['support_user']}")
 
-# ================= DUAL ADMIN PANEL (WITH MAINTENANCE BUTTON) =================
+# ================= DUAL ADMIN PANEL (WITH DELETE CATEGORIES) =================
 def admin_panel_markup(user_id):
     markup = types.InlineKeyboardMarkup(row_width=2)
     markup.add(
-        types.InlineKeyboardButton("🛍 Manage Store Cat", callback_data="adm_st_cat"),
+        types.InlineKeyboardButton("🛍 Add Store Cat", callback_data="adm_st_cat"),
         types.InlineKeyboardButton("➕ Add Store Product", callback_data="adm_st_add")
     )
     markup.add(
@@ -764,25 +774,28 @@ def admin_panel_markup(user_id):
         types.InlineKeyboardButton("📤 Upload Bronze File", callback_data="adm_up_bronze"),
         types.InlineKeyboardButton("📤 Upload Silver File", callback_data="adm_up_silver")
     )
+    markup.add(
+        types.InlineKeyboardButton("🗑 Delete Cat/Folders", callback_data="adm_del_cats"),
+        types.InlineKeyboardButton("🧹 Clear Files/Stock", callback_data="adm_del_files")
+    )
     if has_full_access(user_id):
         m_status = "ON 🔴" if db["settings"].get("maintenance") else "OFF 🟢"
         markup.add(
             types.InlineKeyboardButton(f"🚧 Maintenance: {m_status}", callback_data="adm_toggle_maint"),
-            types.InlineKeyboardButton("🗑 Delete Files", callback_data="adm_del_files")
+            types.InlineKeyboardButton("📢 Force Join Add/Del", callback_data="adm_fsub")
         )
         markup.add(
-            types.InlineKeyboardButton("📢 Force Join Add/Del", callback_data="adm_fsub"),
-            types.InlineKeyboardButton("🔢 Set Silver Ref Req", callback_data="adm_set_ref")
+            types.InlineKeyboardButton("🔢 Set Silver Ref Req", callback_data="adm_set_ref"),
+            types.InlineKeyboardButton("🎟 Create Redeem Code", callback_data="adm_redeem")
         )
         markup.add(
-            types.InlineKeyboardButton("🎟 Create Redeem Code", callback_data="adm_redeem"),
-            types.InlineKeyboardButton("📌 Add Earn Task", callback_data="adm_task")
+            types.InlineKeyboardButton("📌 Add Earn Task", callback_data="adm_task"),
+            types.InlineKeyboardButton("🎬 Set Tutorial Video", callback_data="adm_video")
         )
         markup.add(
-            types.InlineKeyboardButton("🎬 Set Tutorial Video", callback_data="adm_video"),
-            types.InlineKeyboardButton("📣 Broadcast All", callback_data="adm_broadcast")
+            types.InlineKeyboardButton("📣 Broadcast All", callback_data="adm_broadcast"),
+            types.InlineKeyboardButton("📊 Bot Stats", callback_data="adm_stats")
         )
-        markup.add(types.InlineKeyboardButton("📊 Bot Stats", callback_data="adm_stats"))
     if user_id == SUPER_ADMIN_ID:
         markup.add(types.InlineKeyboardButton("👮‍♂️ Manage 2nd Admin", callback_data="adm_manage_2nd"))
     return markup
@@ -793,11 +806,70 @@ def open_admin_panel(message):
     if not is_admin(message.from_user.id): return
     bot.send_message(message.chat.id, "👑 <b>Admin Control Panel</b>", reply_markup=admin_panel_markup(message.from_user.id))
 
+# --- DELETE ANY CATEGORY / FOLDER ---
+@bot.callback_query_handler(func=lambda c: c.data == "adm_del_cats")
+def cb_del_cats_menu(call):
+    if not is_admin(call.from_user.id): return
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    markup.add(
+        types.InlineKeyboardButton("🛒 Delete Store Category", callback_data="dcmenu_store"),
+        types.InlineKeyboardButton("🥉 Delete Bronze Folder", callback_data="dcmenu_bronze"),
+        types.InlineKeyboardButton("🥈 Delete Silver Folder", callback_data="dcmenu_silver"),
+        types.InlineKeyboardButton("🔙 Back", callback_data="adm_home_cb")
+    )
+    bot.edit_message_text("🗑 <b>কোন ক্যাটাগরি/ফোল্ডার ডিলিট করতে চান?</b>", call.message.chat.id, call.message.message_id, reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda c: c.data == "adm_home_cb")
+def cb_adm_home(call):
+    bot.edit_message_text("👑 <b>Admin Control Panel</b>", call.message.chat.id, call.message.message_id, reply_markup=admin_panel_markup(call.from_user.id))
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("dcmenu_"))
+def cb_show_deletable_cats(call):
+    if not is_admin(call.from_user.id): return
+    cat_type = call.data.split("_")[1]
+    if cat_type == "store":
+        keys = list(db["store_categories"].keys())
+    elif cat_type == "bronze":
+        keys = list(db["bronze_files"].keys())
+    else:
+        keys = list(db["silver_files"].keys())
+
+    if not keys:
+        return bot.answer_callback_query(call.id, "⚠️ ডিলিট করার মতো কোনো ক্যাটাগরি নেই!", show_alert=True)
+
+    markup = types.InlineKeyboardMarkup(row_width=1)
+    for idx, k in enumerate(keys):
+        markup.add(types.InlineKeyboardButton(f"❌ {k}", callback_data=f"dodelcat_{cat_type}_{idx}"))
+    markup.add(types.InlineKeyboardButton("🔙 Back", callback_data="adm_del_cats"))
+    bot.edit_message_text(f"ডিলিট করতে নামের ওপর ক্লিক করুন ({cat_type.upper()}):", call.message.chat.id, call.message.message_id, reply_markup=markup)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("dodelcat_"))
+def cb_do_delete_cat(call):
+    if not is_admin(call.from_user.id): return
+    _, cat_type, idx = call.data.split("_")
+    idx = int(idx)
+    if cat_type == "store":
+        target_dict = db["store_categories"]
+    elif cat_type == "bronze":
+        target_dict = db["bronze_files"]
+    else:
+        target_dict = db["silver_files"]
+
+    keys = list(target_dict.keys())
+    if idx < len(keys):
+        removed = keys[idx]
+        del target_dict[removed]
+        save_db()
+        bot.answer_callback_query(call.id, f"✅ ডিলিট হয়েছে: {removed}", show_alert=True)
+    # Refresh list
+    call.data = f"dcmenu_{cat_type}"
+    cb_show_deletable_cats(call)
+
+# --- Maintenance Toggle ---
 @bot.callback_query_handler(func=lambda c: c.data == "adm_toggle_maint")
 def cb_toggle_maint(call):
     if not has_full_access(call.from_user.id): return
-    curr = db["settings"].get("maintenance", False)
-    db["settings"]["maintenance"] = not curr
+    db["settings"]["maintenance"] = not db["settings"].get("maintenance", False)
     save_db()
     status_txt = "চালু (ON 🔴)" if db["settings"]["maintenance"] else "বন্ধ (OFF 🟢)"
     bot.answer_callback_query(call.id, f"🚧 Maintenance Mode এখন {status_txt}", show_alert=True)
@@ -921,9 +993,11 @@ def prem_step_save(message, pkg_name, price):
 def cb_del_files(call):
     markup = types.InlineKeyboardMarkup(row_width=1)
     markup.add(
-        types.InlineKeyboardButton("🗑 Clear Bronze Files", callback_data="clr_bronze"),
-        types.InlineKeyboardButton("🗑 Clear Silver Files", callback_data="clr_silver"),
-        types.InlineKeyboardButton("🗑 Clear Premium Packages", callback_data="clr_prem")
+        types.InlineKeyboardButton("🧹 Clear All Bronze Files", callback_data="clr_bronze"),
+        types.InlineKeyboardButton("🧹 Clear All Silver Files", callback_data="clr_silver"),
+        types.InlineKeyboardButton("🧹 Clear All Premium Packages", callback_data="clr_prem"),
+        types.InlineKeyboardButton("🧹 Clear All Free Store Items", callback_data="clr_freestore"),
+        types.InlineKeyboardButton("🔙 Back", callback_data="adm_home_cb")
     )
     bot.edit_message_text("কোনটি ক্লিয়ার করবেন?", call.message.chat.id, call.message.message_id, reply_markup=markup)
 
@@ -936,6 +1010,8 @@ def cb_clear_cat(call):
         for k in db["silver_files"]: db["silver_files"][k] = []
     elif t == "prem":
         db["premium_packages"] = []
+    elif t == "freestore":
+        db["free_store"] = []
     save_db()
     bot.answer_callback_query(call.id, "✅ ক্লিয়ার করা হয়েছে!", show_alert=True)
 
@@ -999,7 +1075,7 @@ def cb_adm_broadcast(call):
 def cb_adm_stats(call):
     bot.answer_callback_query(call.id, f"👥 Users: {len(db['users'])} | Store Cats: {len(db['store_categories'])} | Pending Dep: {sum(1 for x in db['pending_deposits'].values() if x['status']=='pending')}", show_alert=True)
 
-# ================= RENDER KEEP-ALIVE =================
+# ================= RENDER KEEP-ALIVE & AUTO MENU =================
 @app.route("/", methods=["GET"])
 def health_check():
     return "FREE NET & STORE BOT RUNNING 24/7!", 200
@@ -1010,6 +1086,13 @@ def run_web():
 
 def run_bot():
     bot.remove_webhook()
+    try:
+        bot.set_my_commands([
+            types.BotCommand("start", "Start the bot & open main menu"),
+            types.BotCommand("admin", "Open Admin Panel (Admins only)")
+        ])
+    except Exception:
+        pass
     while True:
         try:
             bot.infinity_polling(timeout=60, long_polling_timeout=60)
